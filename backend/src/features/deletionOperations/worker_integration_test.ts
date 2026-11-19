@@ -806,13 +806,27 @@ Deno.test('service-owned batch deletes two movie versions and preserves the thir
       arrSelected: false,
       qbSelected: false,
     };
-    const previewResponse = await rawApp.request('/api/service-deletions/preview', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(choices),
-    });
+    const fixtureFetch = globalThis.fetch;
+    let metadataReads = 0;
+    globalThis.fetch = (input, init) => {
+      if (new URL(String(input)).pathname === '/library/metadata/service-batch') metadataReads++;
+      return fixtureFetch(input, init);
+    };
+    clearPlexClientCache();
+    let previewResponse: Response;
+    try {
+      previewResponse = await rawApp.request('/api/service-deletions/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(choices),
+      });
+    } finally {
+      globalThis.fetch = fixtureFetch;
+      clearPlexClientCache();
+    }
     const preview = await previewResponse.json();
     assertEquals(previewResponse.status, 200, JSON.stringify(preview));
+    assertEquals(metadataReads, 2); // One identity read and one file inventory for both versions.
     assertEquals(
       preview.targets.map((target: { fileName: string }) => target.fileName),
       [11, 12].map((id) =>

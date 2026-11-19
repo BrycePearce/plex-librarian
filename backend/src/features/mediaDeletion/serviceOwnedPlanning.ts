@@ -97,6 +97,7 @@ export interface ServiceOwnedPlanningInput {
   discoveredIdentity?: PlexMetadataIdentity;
   discoveredOwner?: PlexMetadataIdentity;
   discoveredSeasons?: Map<string, Awaited<ReturnType<PlexClient['seasonDeletionEpisodes']>>>;
+  discoveredVersionPaths?: Map<string, Awaited<ReturnType<PlexClient['mediaPathPreview']>>>;
   sonarrSnapshots?: Map<
     string,
     Awaited<ReturnType<ArrDeleteTarget['client']['sonarrSeriesSnapshot']>>
@@ -446,19 +447,24 @@ export async function buildServiceOwnedPlan(
           throw new Error('Plex season changed during collection');
         }
       } else {
-        const paths = await read(() =>
-          input.plex.mediaPathPreview(
-            selection.ratingKey,
-            selection.type,
-            MAX_FILES,
-            undefined,
-            true,
-            true,
-          )
-        );
+        const versionPaths = selection.mediaId === undefined
+          ? undefined
+          : input.discoveredVersionPaths;
+        const paths = versionPaths?.get(selection.ratingKey) ??
+          await read(() =>
+            input.plex.mediaPathPreview(
+              selection.ratingKey,
+              selection.type,
+              MAX_FILES,
+              undefined,
+              true,
+              true,
+            )
+          );
         if (paths.truncated || !paths.versionFiles) {
           throw new Error('Incomplete Plex atomic effects');
         }
+        versionPaths?.set(selection.ratingKey, paths);
         const all = paths.versionFiles;
         if (selection.mediaId !== undefined) {
           unselectedParts.push(

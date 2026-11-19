@@ -69,7 +69,8 @@ export function ServiceVersionPickerDialog(
     onPendingChange?: (pending: boolean) => void;
   },
 ) {
-  const [selected, setSelected] = useState(() => initialServiceVersionSelection(groups, !!season));
+  const [initialSelection] = useState(() => initialServiceVersionSelection(groups, !!season));
+  const [selected, setSelected] = useState(initialSelection);
   const [mode, setMode] = useState<"profiles" | "episodes">(
     season && groups.length > 1 ? "profiles" : "episodes",
   );
@@ -452,7 +453,7 @@ export function ServiceVersionPickerDialog(
             onCreated={onCreated}
             onCancel={onCancel}
             selectionDisabled={!valid || targets.length === 0}
-            previewDelayMs={300}
+            previewDelayMs={selected === initialSelection ? 0 : 300}
             focusCancel={false}
             confirmLabel={
               <>

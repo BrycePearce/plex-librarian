@@ -145,7 +145,18 @@ export async function prepare(
     string,
     ReturnType<(typeof arrTargets)[number]['client']['radarrManagedFile']>
   >();
-  const discoveredOwners = new Map<string, Awaited<ReturnType<typeof plex.metadataIdentity>>>();
+  const discoveredIdentities = new Map<string, Awaited<ReturnType<typeof plex.metadataIdentity>>>();
+  const discoveredVersionPaths = new Map<
+    string,
+    Awaited<ReturnType<typeof plex.mediaPathPreview>>
+  >();
+  const readIdentity = async (ratingKey: string) => {
+    if (!discovery) return await plex.metadataIdentity(ratingKey);
+    if (!discoveredIdentities.has(ratingKey)) {
+      discoveredIdentities.set(ratingKey, await plex.metadataIdentity(ratingKey));
+    }
+    return discoveredIdentities.get(ratingKey)!;
+  };
   const sonarrSnapshots = new Map<
     string,
     Awaited<ReturnType<(typeof arrTargets)[number]['client']['sonarrSeriesSnapshot']>>
@@ -156,7 +167,7 @@ export async function prepare(
   let remainingDisplayFiles = SERVICE_PREVIEW_TOTAL_FILE_LIMIT;
   for (const requested of choices.targets) {
     signal?.throwIfAborted();
-    const live = await plex.metadataIdentity(requested.ratingKey);
+    const live = await readIdentity(requested.ratingKey);
     if (
       !live || live.librarySectionId !== libraryKey ||
       !['movie', 'show', 'season', 'episode'].includes(live.type)
@@ -190,11 +201,7 @@ export async function prepare(
     ) {
       throw new Error('Selected media is playing');
     }
-    const show = showKey
-      ? (discovery ? discoveredOwners.get(showKey) : undefined) ??
-        await plex.metadataIdentity(showKey)
-      : null;
-    if (discovery && showKey && show) discoveredOwners.set(showKey, show);
+    const show = showKey ? await readIdentity(showKey) : null;
     const local = withTransaction((db) => {
       const owner = showKey ?? requested.ratingKey;
       if (
@@ -270,7 +277,7 @@ export async function prepare(
       discoveryHistory,
       discoveredIdentity: live,
       ...(discovery && show ? { discoveredOwner: show } : {}),
-      ...(discovery ? { discoveredSeasons } : {}),
+      ...(discovery ? { discoveredSeasons, discoveredVersionPaths } : {}),
       ...(discovery ? { sonarrSnapshots, radarrFiles } : {}),
       relatedPlexItems: () => relatedServiceOwnedPlexItems(serverId, selection),
       serverId,

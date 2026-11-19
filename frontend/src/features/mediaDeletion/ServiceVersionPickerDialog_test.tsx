@@ -90,7 +90,7 @@ Deno.test("service version selection retains exact media IDs and only promotes f
   assertEquals([...initialServiceVersionSelection([sized], false)], ["movie:1"]);
 });
 
-Deno.test("duplicate inline preview debounces selection and preserves picker state", async () => {
+Deno.test("duplicate inline preview starts immediately and debounces later selection changes", async () => {
   const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
   const oldAct = globals.IS_REACT_ACT_ENVIRONMENT;
   globals.IS_REACT_ACT_ENVIRONMENT = true;
@@ -131,22 +131,24 @@ Deno.test("duplicate inline preview debounces selection and preserves picker sta
       );
       await Promise.resolve();
     });
-    assertEquals(requests.length, 0);
+    const defaultTarget = [{ ratingKey: "movie", mediaId: 1 }];
+    assertEquals(requests, [defaultTarget]);
     const inputs = renderer!.root.findAllByType("input");
     assertEquals(inputs.map((input) => input.props.checked), [true, false]);
     assertEquals(renderer!.root.findAllByType(DeletionPreview).length, 1);
+    assertEquals(renderer!.root.findByType(DeletionDialogFooter).props.confirmDisabled, false);
+    await act(() => inputs[1].props.onChange());
+    assertEquals(requests.length, 1);
     assertEquals(renderer!.root.findByType(DeletionDialogFooter).props.confirmDisabled, true);
     const review = () => renderer!.root.findByType(DeletionPreview);
     assertEquals(
       review().findAllByType("span").some((span) => span.props.title === "Example"),
       true,
     );
-    await act(() => inputs[1].props.onChange());
-    assertEquals(requests.length, 0);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 350));
     });
-    assertEquals(requests, [[{ ratingKey: "movie" }]]);
+    assertEquals(requests, [defaultTarget, [{ ratingKey: "movie" }]]);
     assertEquals(renderer!.root.findAllByType(DeletionPreview).length, 1);
     assertEquals(renderer!.root.findAllByType(DeletionDialogFooter).length, 1);
     assertEquals(renderer!.root.findAllByType("input")[0], inputs[0]);
@@ -155,7 +157,7 @@ Deno.test("duplicate inline preview debounces selection and preserves picker sta
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 350));
     });
-    assertEquals(requests[1], [{ ratingKey: "movie", mediaId: 1 }]);
+    assertEquals(requests[2], defaultTarget);
     assertEquals(renderer!.root.findAllByType("input")[0], inputs[0]);
   } finally {
     await act(async () => {
