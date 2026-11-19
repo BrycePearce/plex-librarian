@@ -620,6 +620,89 @@ Deno.test('service-owned Radarr movie uses file IDs then catalog-only removal an
   assertEquals(live.has('service-radarr'), false);
 });
 
+Deno.test('movie deletion preview overlaps independent reads and only loads history when needed', async () => {
+  for (const withQbit of [false, true]) {
+    reset();
+    const ratingKey = 'preview-movie';
+    addMovie(ratingKey, [11], 10);
+    configureRadarr(withQbit);
+    arrPresent = true;
+    arrManagedFileSize = 50_000;
+    arrManagedPath = '/arr/movie.mkv';
+    arrMoviePath = '/arr';
+    live.get(ratingKey)!.Media![0].Part![0].file = '/plex/movie.mkv';
+    const hashes = [...Array.from({ length: 8 }, (_, i) => String(i).repeat(40)), torrentHash];
+    qbitJobsOverride = [{
+      hash: torrentHash,
+      name: 'current import',
+      size: 50_000,
+      contentPath: '/downloads/release/movie.mkv',
+      savePath: '/downloads',
+      files: [{ name: 'release/movie.mkv', size: 50_000 }],
+    }];
+    let historyReads = 0;
+    let movieInventoryReads = 0;
+    let peakMovieInventoryReads = 0;
+    let qbLookups = 0;
+    let peakQbLookups = 0;
+    const observedHashes = new Set<string>();
+    const fixtureFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(String(input));
+      if (url.hostname === 'radarr' && url.pathname === '/api/v3/history/movie') {
+        historyReads++;
+        return Response.json(hashes.map((hash, index) => ({
+          id: index + 1,
+          movieId: 7,
+          date: '2026-01-01T00:00:00Z',
+          eventType: 'downloadFolderImported',
+          downloadId: hash,
+          data: {
+            fileId: String(arrManagedFileId),
+            importedPath: arrManagedPath,
+            droppedPath: '/downloads/release/movie.mkv',
+          },
+        })));
+      }
+      if (
+        url.hostname === 'radarr' &&
+        ['/api/v3/moviefile', '/api/v3/extrafile'].includes(url.pathname)
+      ) {
+        peakMovieInventoryReads = Math.max(peakMovieInventoryReads, ++movieInventoryReads);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        movieInventoryReads--;
+      }
+      const requestedHash = url.searchParams.get('hashes');
+      if (url.hostname === 'qbit' && url.pathname === '/api/v2/torrents/info' && requestedHash) {
+        observedHashes.add(requestedHash);
+        peakQbLookups = Math.max(peakQbLookups, ++qbLookups);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        qbLookups--;
+      }
+      return fixtureFetch(input, init);
+    };
+    try {
+      const { preview } = await servicePreview(ratingKey);
+      assertEquals(preview.canConfirm, true);
+      assertEquals(peakMovieInventoryReads, 2);
+      assertEquals(historyReads, withQbit ? 1 : 0);
+      assertEquals(peakQbLookups, withQbit ? 4 : 0);
+      assertEquals(observedHashes, new Set(withQbit ? hashes : []));
+      assertEquals(preview.historical.candidates, []);
+      assertEquals(
+        preview.targets[0].decisions.filter((decision: { service: string }) =>
+          decision.service === 'qb'
+        )
+          .map((decision: { matchedToSelection?: boolean }) => decision.matchedToSelection),
+        withQbit ? [true] : [],
+      );
+    } finally {
+      globalThis.fetch = fixtureFetch;
+      clearPlexClientCache();
+    }
+  }
+});
+
 Deno.test('service-owned shared file reconciles fresh Plex catalog absence after Radarr deletion', async () => {
   reset();
   addMovie('service-shared', [11], 10);

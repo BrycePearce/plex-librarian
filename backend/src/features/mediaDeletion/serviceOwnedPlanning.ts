@@ -132,6 +132,7 @@ const MAX_ENTRIES = 100_000;
 const MAX_JOBS = 10_000;
 const MAX_REQUESTS = 25_000;
 const MAX_FILES = 50_000;
+const DISCOVERY_QB_CONCURRENCY = 4;
 
 function stable(value: unknown): string {
   if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
@@ -738,9 +739,17 @@ export async function buildServiceOwnedPlan(
         if (input.radarrFiles && !input.radarrFiles.has(fileKey)) {
           input.radarrFiles.set(fileKey, read(() => target.client.radarrManagedFile(record.id)));
         }
-        const file = await (input.radarrFiles?.get(fileKey) ?? read(() =>
-          target.client.radarrManagedFile(record.id)
-        ));
+        const fileRead = input.radarrFiles?.get(fileKey) ??
+          read(() => target.client.radarrManagedFile(record.id));
+        const readExtras = () => read(() => target.client.extraFiles(record.id));
+        // These endpoints are independent during review. Drain both reads before
+        // continuing to the next target, even if one fails.
+        const [fileResult, extrasResult] = await Promise.allSettled([
+          fileRead,
+          input.discovery ? readExtras() : undefined,
+        ]);
+        if (fileResult.status === 'rejected') throw fileResult.reason;
+        const file = fileResult.value;
         ownedFileCount = file ? 1 : 0;
         if (file) {
           if (!file.path || !Number.isSafeInteger(file.size) || file.size! <= 0) {
@@ -748,7 +757,8 @@ export async function buildServiceOwnedPlan(
           }
           files = [{ id: file.id, path: file.path, size: file.size!, episodeIds: [] }];
         }
-        const observedExtras = await read(() => target.client.extraFiles(record.id));
+        if (extrasResult.status === 'rejected') throw extrasResult.reason;
+        const observedExtras = extrasResult.value ?? await readExtras();
         charge(observedExtras.length);
         extras = observedExtras.map((e) => ({
           relativePath: e.relativePath,
@@ -774,7 +784,9 @@ export async function buildServiceOwnedPlan(
         ) throw new Error('Radarr inventory changed');
       }
       let imports: ArrTorrentAssociation[] = [];
-      if (files.length) {
+      // In review, import associations are only needed for connected download clients.
+      // Optional historical files read title history separately when a root is enabled.
+      if (files.length && (!input.discovery || input.downloadTargets.length > 0)) {
         try {
           let history: unknown;
           if (input.discovery && input.discoveryHistory && target.client.downloadHistory) {
@@ -1016,16 +1028,24 @@ export async function buildServiceOwnedPlan(
       const all: DownloadJobSummary[] = [];
       const discoveredJobs = new Map<string, DownloadJob>();
       if (input.discovery) {
-        for (const hash of historyHashes) {
-          const job = await read(() => target.client.findJob(hash));
-          if (!job) continue;
-          discoveredJobs.set(job.id, job);
-          all.push({
-            id: job.id,
-            size: job.size,
-            contentPath: job.contentPath,
-            savePath: job.savePath,
-          });
+        const hashes = [...historyHashes];
+        for (let start = 0; start < hashes.length; start += DISCOVERY_QB_CONCURRENCY) {
+          const batch = hashes.slice(start, start + DISCOVERY_QB_CONCURRENCY);
+          const results = await Promise.allSettled(
+            batch.map((hash) => read(() => target.client.findJob(hash))),
+          );
+          for (const result of results) {
+            if (result.status === 'rejected') throw result.reason;
+            const job = result.value;
+            if (!job) continue;
+            discoveredJobs.set(job.id, job);
+            all.push({
+              id: job.id,
+              size: job.size,
+              contentPath: job.contentPath,
+              savePath: job.savePath,
+            });
+          }
         }
       } else {
         await read(() =>

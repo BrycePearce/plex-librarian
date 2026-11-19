@@ -42,7 +42,10 @@ export async function discoverHistoricalDownloads(
 ): Promise<{ preview: HistoricalDownloadPreview; scope: HistoricalDiscovery[] }> {
   const scope: HistoricalDiscovery[] = [];
   const skipped: HistoricalDownloadPreview['skipped'] = [];
-  const access = listHistoricalAccess(serverId);
+  const access = listHistoricalAccess(serverId).filter((root) =>
+    root.configuration.enabled && root.configuration.localRoot
+  );
+  const accessibleInstances = new Set(access.map((root) => root.instanceId));
   const fileActions = new Map<string, Set<string>>();
   const contexts = new Map<
     string,
@@ -51,7 +54,7 @@ export async function discoverHistoricalDownloads(
   for (const action of plans.flatMap((p) => p.actions)) {
     if (
       !['sonarr', 'radarr'].includes(action.service) || !action.recordId || !action.instanceId ||
-      !action.fileId
+      !action.fileId || !accessibleInstances.has(action.instanceId)
     ) {
       continue;
     }
@@ -69,14 +72,20 @@ export async function discoverHistoricalDownloads(
   for (const [key, context] of contexts) {
     try {
       const target = arr.find((a) => a.instanceId === context.instanceId)!;
-      const current = target.instanceType === 'radarr'
-        ? await target.client.radarrMovieSnapshot(context.seriesId, await radarrFiles.get(key))
+      const currentRead = target.instanceType === 'radarr'
+        ? Promise.resolve(radarrFiles.get(key)).then((file) =>
+          target.client.radarrMovieSnapshot(context.seriesId, file)
+        )
         : snapshots.get(key);
-      if (!current) throw new Error('Current title inventory unavailable');
-      const history = await target.client.historicalImports(
-        context.seriesId,
-        await historyReads.get(key),
+      const historyRead = Promise.resolve(historyReads.get(key)).then((observed) =>
+        target.client.historicalImports(context.seriesId, observed)
       );
+      const [inventory, imports] = await Promise.allSettled([currentRead, historyRead]);
+      if (inventory.status === 'rejected' || !inventory.value || imports.status === 'rejected') {
+        throw new Error('Current title inventory or import history unavailable');
+      }
+      const current = inventory.value;
+      const history = imports.value;
       records += history.records.length + history.problems.length;
       if (records > 50_000) throw new Error('History discovery budget exceeded');
       const eligibleFiles = 'movieId' in current
@@ -88,8 +97,8 @@ export async function discoverHistoricalDownloads(
       skipped.push(...lineage.skipped);
       for (const candidate of lineage.candidates) {
         const roots = access.filter((a) =>
-          a.instanceId === context.instanceId && a.configuration.enabled &&
-          a.configuration.localRoot && candidate.source.startsWith(a.configuration.remoteRoot + '/')
+          a.instanceId === context.instanceId &&
+          candidate.source.startsWith(a.configuration.remoteRoot + '/')
         );
         if (roots.length !== 1) {
           skipped.push({
