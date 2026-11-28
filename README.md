@@ -38,7 +38,7 @@ Unraid, with optional Sonarr, Radarr, Seerr, and qBittorrent connections.
 | **Stale media discovery**  | Find unwatched or long-unwatched movies, shows, seasons, and music. Sort by age, size, and play count to choose what to remove.              |
 | **Duplicate cleanup**      | Compare movie and episode versions, see their sizes, and review suggested copies to keep or remove.                                          |
 | **Episode & season gaps**  | Spot missing episode or season numbers between content already in Plex.                                                                      |
-| **[Missing Content](docs/missing-content.md)** | Find blocked downloads and Radarr movies missing from Plex. Review a release, open its manager and verify the repair after sync. |
+| **Missing Content** | Find blocked downloads and Radarr movies missing from Plex. Review a release, open its manager and verify the repair after sync. |
 | **User insights**          | Review inactive users, pending invitations, viewing activity, and possible account-sharing signals.                                          |
 | **Request follow-through** | Connect Seerr to see whether users watch the movies and seasons they request.                                                                |
 | **Coordinated cleanup**    | Review deletions across Plex, Sonarr/Radarr, and optional qBittorrent downloads, with checks to protect retained media and shared downloads. |
@@ -112,7 +112,7 @@ choose which services should delete content before confirming. Track results and
 any steps needing attention on the Activity page.
 
 Upgrading from the retired host-discovery helper? Follow the
-[upgrade guide](deploy/discovery/UPGRADING.md) to retire the separate helper.
+[upgrade guide](deploy/discovery/README.md) to retire the separate helper.
 
 ### Sonarr/Radarr download source cleanup
 

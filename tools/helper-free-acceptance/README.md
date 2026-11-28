@@ -3,8 +3,7 @@
 These tools bootstrap disposable native fixtures, not production discovery. They
 generate playable synthetic media and private trackerless torrents, then import
 them through native Arr/QB workflows. They do not automatically execute the full
-acceptance matrix. Recorded observations and limits are in the
-[native acceptance report](../../docs/helper-free-native-acceptance-20260913.md).
+acceptance matrix.
 Do not use these tools against a production engine.
 
 ## Start only on a dedicated test engine
@@ -122,9 +121,7 @@ authentication. Do not inject faults into a production service.
    exercise real preview/enqueue/worker/UI outcomes. Different root strings above
    are intentional; they are not Librarian path mappings. Use additional fixtures
    for identical native paths and retained-owner overlap.
-4. Extend the cases and documented gaps in
-   [the native acceptance report](../../docs/helper-free-native-acceptance-20260913.md),
-   covering whole shows, seasons, Radarr, duplicate versions, sidecars, retained
+4. Cover whole shows, seasons, Radarr, duplicate versions, sidecars, retained
    QB/Plex, absent versus failed reads, partial/empty Plex metadata, late imports,
    lost responses and process restart. A booted stack is not a passed matrix.
 5. Use separate fresh test database fixtures for legacy queued/uncertain-operation

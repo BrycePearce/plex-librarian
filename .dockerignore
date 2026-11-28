@@ -17,6 +17,10 @@ id_ed25519*
 backend/.deno/
 backend/**/*_test.ts
 backend/**/fixtures/
+backend/src/features/missingContent/live-inventory.ts
+backend/src/features/missingContent/performance.ts
+backend/src/features/missingContent/queryPerformance.ts
+backend/src/features/missingContent/stream_performance.ts
 node_modules/
 frontend/dist/
 frontend/.vite/

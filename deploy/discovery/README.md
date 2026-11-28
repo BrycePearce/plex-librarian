@@ -9,7 +9,14 @@ Use [the single-container release Compose file](../compose.yaml) or the reposito
 [Unraid template](../../plex-librarian.xml). Service credentials and Arr library
 assignments remain in **Settings → Media connections**.
 
-If you installed an older discovery helper, follow [UPGRADING.md](UPGRADING.md).
-Updating Librarian does not stop or uninstall a separate container. Old transport
-volumes and keys are not deleted automatically. Historical investigation documents
-and local demo tools do not describe the current supported installation flow.
+## Retire an existing helper
+
+1. Back up your Librarian configuration and database. Keep the existing volume
+   or host directory mounted at `/data` when updating the Librarian container.
+2. Stop the separate `plex-librarian-discovery` container. In Unraid, disable
+   its autostart. In Compose, remove the helper service from the stack definition
+   so the next deployment cannot restart it.
+3. Remove the old `/discovery` mount from the Librarian container configuration
+   and apply the update. Preserve your existing database and download-folder mounts.
+4. Open Librarian and verify your libraries, operation history, and connections
+   under **Settings → Media connections** before removing the stopped helper.
