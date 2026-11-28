@@ -387,6 +387,7 @@
   font-weight: 550;
 }
 .missing-kind > span {
+  flex-shrink: 0;
   width: .35rem;
   height: .35rem;
   border-radius: 50%;
@@ -1043,6 +1044,9 @@
 }
 .missing-detail .missing-next-step p {
   color: color-mix(in oklab,var(--color-base-content) 75%,transparent);
+}
+.missing-detail .missing-next-step .missing-import-reason {
+  margin-bottom: .75rem;
 }
 .missing-key-evidence {
   margin-top: 1.1rem;

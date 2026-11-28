@@ -1,0 +1,1 @@
+ALTER TABLE `missing_queue_incidents` ADD `show_lookup` text;

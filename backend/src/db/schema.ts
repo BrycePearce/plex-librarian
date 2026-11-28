@@ -1339,3 +1339,87 @@ export const missingStageFindings = sqliteTable(
     pk: primaryKey({ columns: [table.syncId, table.instanceId, table.libraryKey, table.movieId] }),
   }),
 );
+export const missingQueueChecks = sqliteTable('missing_queue_checks', {
+  instanceId: integer('instance_id').primaryKey().references(() => arrInstances.id, {
+    onDelete: 'cascade',
+  }),
+  generation: text('generation').notNull(),
+  revision: integer('revision').notNull(),
+  attemptedAt: integer('attempted_at').notNull(),
+  completedAt: integer('completed_at'),
+  status: text('status').notNull(),
+});
+
+export const missingQueueStage = sqliteTable(
+  'missing_queue_stage',
+  {
+    instanceId: integer('instance_id').notNull().references(() => arrInstances.id, {
+      onDelete: 'cascade',
+    }),
+    rowId: integer('row_id').notNull(),
+    groupKey: text('group_key'),
+    title: text('title'),
+    warning: text('warning'),
+    owner: integer('owner'),
+    series: integer('series'),
+    download: text('download'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.instanceId, t.rowId] }),
+    index('missing_queue_stage_group').on(t.instanceId, t.groupKey),
+  ],
+);
+
+export const missingQueueIncidents = sqliteTable(
+  'missing_queue_incidents',
+  {
+    instanceId: integer('instance_id').notNull().references(() => arrInstances.id, {
+      onDelete: 'cascade',
+    }),
+    groupKey: text('group_key').notNull(),
+    title: text('title').notNull(),
+    warning: text('warning').notNull(),
+    members: text('members').notNull(),
+    series: integer('series'),
+    download: text('download'),
+    verification: text('verification'),
+    showLookup: text('show_lookup'),
+
+    firstSeen: integer('first_seen').notNull(),
+    lastSeen: integer('last_seen').notNull(),
+    dismissed: integer('dismissed').notNull().default(0),
+    clearedAt: integer('cleared_at'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.instanceId, t.groupKey] }),
+    index('missing_queue_active').on(t.instanceId, t.clearedAt, t.title),
+  ],
+);
+export const missingTvStage = sqliteTable(
+  'missing_tv_stage',
+  {
+    sync: integer('sync').notNull(),
+    library: text('library').notNull(),
+    rating: text('rating').notNull(),
+    parent: text('parent'),
+    tvdb: integer('tvdb'),
+    season: integer('season'),
+    episode: integer('episode'),
+    fileBacked: integer('file_backed').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sync, t.library, t.rating] }),
+    index('missing_tv_identity').on(t.sync, t.library, t.tvdb, t.parent),
+  ],
+);
+export const missingTvScopes = sqliteTable('missing_tv_scopes', {
+  instance: integer('instance').notNull().references(() => arrInstances.id, {
+    onDelete: 'cascade',
+  }),
+  library: text('library').notNull(),
+  sync: integer('sync').notNull(),
+  fingerprint: text('fingerprint').notNull(),
+  complete: integer('complete').notNull(),
+  checked: integer('checked'),
+  reason: text('reason').notNull(),
+}, (t) => [primaryKey({ columns: [t.instance, t.library] })]);

@@ -152,7 +152,7 @@ async function syncLibrary(
   let itemCount = 0;
   let oldestItemAddedAt: number | null = null;
 
-  for await (const page of plex.libraryItems(lib.key, typeFilter)) {
+  for await (const page of plex.libraryItems(lib.key, typeFilter, lib.title)) {
     if (lib.type === 'movie') audit?.page(lib.key, page.auditMetadata);
     if (page.items.length === 0) continue;
     for (const item of page.items) {
@@ -381,6 +381,7 @@ async function syncLibrary(
   // data as trustworthy for the current sync attempt (see historySyncedAt in schema.ts).
   await db.update(libraries).set({ historySyncedAt: now }).where(libraryByKey(serverId, lib.key));
 
+  if (lib.type === 'show' && pruneCompleted) audit?.tvComplete?.(lib.key);
   if (lib.type === 'movie') audit?.complete(lib.key);
   callbacks?.onPhase('done');
 

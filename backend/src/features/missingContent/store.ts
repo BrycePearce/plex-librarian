@@ -86,3 +86,20 @@ export function clearStage(syncId: number) {
     }
   });
 }
+
+export function clearInterruptedAuditStages() {
+  // Startup runs before any sync or explicit queue check can allocate staging.
+  withTransaction((db) => {
+    for (
+      const table of [
+        'missing_queue_stage',
+        'missing_tv_stage',
+        'missing_stage_plex',
+        'missing_stage_keys',
+        'missing_stage_movies',
+        'missing_stage_queue',
+        'missing_stage_findings',
+      ]
+    ) execute(db, 'DELETE FROM ' + table);
+  });
+}

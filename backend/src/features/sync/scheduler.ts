@@ -5,6 +5,7 @@ import { settings, syncLog, userIpHistory, userPlayObservations } from '../../db
 import { PlexConfigError, resolveActiveServer } from '../../integrations/plex/index.ts';
 import type { PlexClient } from '../../integrations/plex/index.ts';
 import { sweepStalePendingSyncs, triggerFullSync } from './manager.ts';
+import { runWithScheduledRetries } from './scheduledRun.ts';
 import { pruneOldEvents } from '../events/service.ts';
 import {
   DEFAULT_AUTO_SYNC_HOUR,
@@ -205,7 +206,22 @@ export function startScheduler(): void {
       if (attemptedWindows.get(active.serverId) === windowKey) return;
 
       console.log(`Auto-sync: triggering scheduled sync (hour=${hour}, timeZone=${timeZone})`);
-      const schedResult = await triggerFullSync(active);
+      const schedResult = runWithScheduledRetries(
+        (onTimeout) => triggerFullSync(active, onTimeout),
+        async (onTimeout) => {
+          const current = await getAutoSyncSettings();
+          if (!current.enabled || current.hour !== hour || current.timeZone !== timeZone) return;
+          const retryServer = await resolveActiveServerOrNull();
+          if (retryServer?.serverId !== active.serverId) return;
+          if (attemptedWindows.get(active.serverId) !== windowKey) return;
+          const success = await lastSuccessfulSyncAt(active.serverId);
+          if (success !== null && success >= Math.floor(now.getTime() / 1000)) return;
+          const retry = triggerFullSync(retryServer, onTimeout);
+          if ('conflict' in retry) {
+            console.log('Auto-sync: retry skipped while another operation is active');
+          }
+        },
+      );
       if ('conflict' in schedResult) {
         console.log(
           `Auto-sync: sync ${schedResult.conflict} already running — scheduled sync skipped`,

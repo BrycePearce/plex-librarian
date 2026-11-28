@@ -1,12 +1,28 @@
-# Missing Content (Radarr movies)
+# Missing Content
 
-Open **Tools → Missing Content** (below Episode Gaps). Configure Radarr and its movie-library
-mappings in Settings → Sonarr / Radarr, then use the existing manual or scheduled sync. The page
-reads saved, server-scoped findings in pages of 50. Filtering, expanding evidence, and opening
-service links do not request provider inventories. There is no additional scheduler or background
-polling loop.
+Open **Tools → Missing Content** for saved cross-provider issues. The issue-type, manager, library and dismissal filters apply before the 50-row page limit. The headline counts issues within those filters. A season pack counts once. Unmatched releases can have an unknown affected count. A complete queue check can clear a warning even when Plex is offline.
 
-## Interpretation
+### Checking what reached Plex
+
+After a successful global sync, Librarian uses the saved show catalog to check the titles and years of unmatched queue entries. A lookup that exceeds its budget leaves availability unverified. For a Sonarr queue entry without a series or episode ID, Librarian looks for an exact title and year across the server’s fully checked TV libraries. A unique candidate gets an **Open in Plex** link. Multiple candidates, missing years and incomplete checks leave episode availability unverified. A matching title never establishes which episodes a download contains. The page reads the saved result without contacting Plex or Sonarr.
+
+For a pack with known episode identities, the mapped TV audit compares episode and series TVDB IDs, numbering and file-backed Plex entries. Episodes can already be in Plex from another source. An active warning with every known episode verified remains under **Import warnings** and leaves **All active issues**. A partial result identifies episodes missing from the matched Plex show. Sonarr’s expected episode list alone cannot establish which files the download contains. Checking viewing availability does not import files or clear the manager’s warning.
+
+### Manager warnings and episode verification
+
+Full syncs check connected queues. A single-library sync checks each associated manager. **Retry queue check** joins a relevant sync already in progress or reads that manager’s queue. **Sync library** refreshes an incomplete catalog check. A release recheck also joins or requests the assigned library sync. A completed download with a structured import warning produces one decision per manager, download client, download ID and known owner. A missing download ID falls back to the individual queue row. Ordinary seeding produces no new incident.
+
+Select a row to open its finding dialog. The next step includes the manager handoff when required. **Technical details** contains the release name, warnings and episode-by-episode verification. Copy the name if the configured service URL is reachable only inside Docker. An active import warning opens the manager queue so the owner can inspect the files. A cleared warning with one outstanding episode and confirmed sibling imports can link to the series for an interactive search. Check evidence again after the owner makes a change. An unmatched warning can clear without evidence that any episode reached Plex.
+
+TV verification follows downloads that need an import decision or a Plex recheck after queue clearance. It reads each tracked series directly from Sonarr. After the library sync, Librarian locates the tracked show by TVDB ID in the saved catalog, confirms the show and library with Plex, then reads episode pages for that show. The ordinary library-wide episode stream needs no additional GUIDs. A missing or ambiguous show match leaves the pack unverified. With an empty Sonarr queue and no unresolved releases, the audit skips Sonarr series reads, extra episode metadata and episode staging. A global sync stores title matches only for unmatched releases.
+
+Each queue walk allows 20,000 records, 200 per page, 2 MiB per page, 64 KiB per record and 90 seconds. Pack verification needs one assigned TV library, a confirmed Plex identity and complete evidence for the tracked series. A manager with over 12 tracked series, or a library exceeding 20,000 staged episodes, keeps incomplete verification and the queue handoff. Budget or identity failures preserve earlier evidence.
+
+The production sync does not search every Sonarr series for unrelated managed episodes. That broader inventory is deferred.
+
+Repairs use the manager queue. Open the release in Sonarr or Radarr, follow the manual import instructions, then recheck its assigned library to verify which files reached Plex.
+
+## Radarr movie interpretation
 
 - **Missing from expected Plex catalog**: a complete expected-library inventory contains neither an
   exact trusted managed path nor a matching external identifier. This describes the catalog
@@ -81,10 +97,9 @@ displayed time, not an ongoing availability guarantee. Coverage is conservative:
 failure also leaves the library audit incomplete. Cross-service snapshots are not transactional;
 concurrent imports/renames can still require a later sync to settle.
 
-Existing ignored Plex content is excluded at read time, based on matched rating keys. **Dismiss
-finding** is a local preference keyed by server + Radarr instance + expected library + Radarr movie
-ID, so it works for Radarr-only titles. **Include dismissed / ignored** shows hidden findings;
-**Restore finding** reverses a local dismissal. Existing Plex ignores remain managed by their
+Existing ignored Plex content is excluded at read time, based on matched rating keys. **Dismiss issue** is a local preference keyed by server + Radarr instance + expected library + Radarr movie
+ID, so it works for Radarr-only titles. **Include dismissed** shows dismissed issues;
+**Restore issue** reverses a local dismissal. Existing Plex ignores remain managed by their
 existing controls. A changed finding type or a finding that resolves and later recurs clears its
 dismissal.
 
@@ -180,8 +195,7 @@ undocumented projections or provider-version-specific smaller response are assum
 inspecting every item separately would defeat this release's request budget. This release does not
 classify missing/inaccessible parts, multipart availability, healthy alternate versions, physical
 deletion, or playback reliability. Radarr's managed-file record also does not establish physical
-existence. **Sonarr episode matching is not included.** No repair, search, rescan, deletion, import,
-or download action is implemented.
+existence. See the TV scope and release gates above for episode checks.
 
 Migration `0061_low_pandemic` is applied through the normal startup migration runner. Tests apply
 the full migration chain to disposable databases; implementation and validation do not migrate the
@@ -189,38 +203,6 @@ user's production database.
 
 ## Verification
 
-- `deno task test`: 844 passed, 10 ignored; no failures (includes backend, frontend, and tools).
-- Final focused Missing Content suite: 21 passed, including additional case-sensitivity,
-  configuration revision, overlapping publication, provider-free page reads, and contradictory
-  library ownership tests.
-- Plex client regression suite passes, including truncated pages, changing totals, and the page-size
-  byte cap.
-- `deno task fmt:check`, `deno lint`, production frontend build, and a type check of every
-  non-ignored source file pass.
-- The umbrella `deno task verify` reaches its type-check stage and fails on three pre-existing
-  errors in ignored local file `tools/helper-free-acceptance/.runtime/production-restore-probe.ts`:
-  two imports of retired restore-seeding modules and a removed `restoreStatus` method. The feature's
-  tracked code type-checks successfully. That local probe was left untouched.
-- Browser fixture inspection confirmed the rendered page, metadata filter, expandable identity/path
-  evidence, service links, and separate stale integration coverage. Fixture UI checks did not use
-  real provider data.
+Run `deno task verify` for formatting, lint, type checks, integration tests and a clean production frontend build. The repository tests migrate disposable databases.
 
-### Setup guidance
-
-The results page provides connection setup actions for Plex, Radarr, and unmapped Radarr libraries.
-The setup notice appears only for missing connections or library selections. Its requirements
-disclosure lists the credentials or library selection needed. File-comparison limitations appear
-inside Audit coverage. File comparison requires trusted Arr/Plex path mappings; this build does not
-expose a mapping setup screen. Identity-matched version records without a comparable path are
-treated as a page-level limitation and excluded before result counts and pagination. Other findings
-remain visible, including stale evidence from failed audits.
-
-### Finding explanations
-
-Rows and dialogs use specific evidence-based explanations, including unmatched movie IDs, ambiguous
-Plex entries, missing Radarr file details, and pending queue entries. New audits save a structured
-diagnosis and individual evidence limitations; older saved rows retain compatible presentation
-without requiring a sync. The results summary uses filtered per-type counts before pagination.
-Dialogs show the next step and service links immediately, with only evidence relevant to the finding
-(differing IDs for metadata, filenames for file checks); full paths and audit diagnostics remain
-under Technical details. An inconclusive result never establishes catalog or physical-file absence.
+Movie identity matches without a comparable managed path remain a setup limitation. Other saved diagnoses retain their original classifications, ignores and dismissal state. Selecting the movie opens the first troubleshooting step and service links. Full paths, movie identifiers and raw audit evidence are under **Technical details**.

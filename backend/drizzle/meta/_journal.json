@@ -442,6 +442,34 @@
       "when": 1793572508200,
       "tag": "0063_real_gravity",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1795835196058,
+      "tag": "0064_motionless_lightspeed",
+      "breakpoints": true
+    },
+    {
+      "idx": 65,
+      "version": "6",
+      "when": 1795835592699,
+      "tag": "0065_unusual_ego",
+      "breakpoints": true
+    },
+    {
+      "idx": 66,
+      "version": "6",
+      "when": 1795835951481,
+      "tag": "0066_faithful_wendell_rand",
+      "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "6",
+      "when": 1795847108166,
+      "tag": "0067_redundant_vision",
+      "breakpoints": true
     }
   ]
 }

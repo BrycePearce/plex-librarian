@@ -1,6 +1,6 @@
 import { withMissingAudit } from '../missingContent/audit.ts';
 import { withTransaction } from '../../db/index.ts';
-import type { PlexClient } from '../../integrations/plex/index.ts';
+import { type PlexClient, PlexSyncReadTimeout } from '../../integrations/plex/index.ts';
 import { runLibrarySync, runSync } from './service.ts';
 import type { SyncReporter } from './service.ts';
 import type { LibrarySyncResult } from './service.ts';
@@ -28,7 +28,7 @@ const itemStartTimes = new WeakMap<LibrarySyncProgress, number>();
 
 // If a sync produces no progress (no phase transition, no item count increment) for
 // this long, it's treated as stalled and failed outright. Every individual Plex request
-// already has its own 30s timeout with limited retries (see PlexClient.get in
+// already has its own request timeout with limited retries (see PlexClient.get in
 // integrations/plex), so a normal dead connection fails fast — this is a backstop for
 // whatever lets a request evade that (observed once: a Plex host powered off mid-sync,
 // which can leave a connection silently hanging rather than erroring, for 13+ hours).
@@ -184,6 +184,7 @@ async function runSyncTask(
   serverId: number,
   libraryKey: string | null,
   task: (signal: AbortSignal) => Promise<number | LibrarySyncResult>,
+  onReadTimeout?: () => void,
 ): Promise<void> {
   let result: { ok: true; itemsProcessed: number } | { ok: false; error: string } | null = null;
   const dog = watchdog(syncId);
@@ -204,6 +205,7 @@ async function runSyncTask(
     console.error(`Sync ${syncId} failed:`, err);
     await finalizeSyncLog(syncId, serverId, libraryKey, { ok: false, error });
     result = { ok: false, error };
+    if (err instanceof PlexSyncReadTimeout) onReadTimeout?.();
   } finally {
     controller.abort();
     dog.cancel();
@@ -221,6 +223,7 @@ async function runSyncTask(
 // in-flight sync for a different (e.g. previously active) server must never block this one.
 export function triggerFullSync(
   active: ActiveServer,
+  onReadTimeout?: () => void,
 ): { syncId: number } | { conflict: number } {
   const { client: plex, serverId } = active;
   const startedAt = Math.floor(Date.now() / 1000);
@@ -258,8 +261,9 @@ export function triggerFullSync(
         syncId,
         null,
         signal,
-        (audit) => runSync(plex, serverId, makeReporter(syncId), audit),
+        (audit) => runSync(plex.forSync(signal), serverId, makeReporter(syncId), audit),
       ),
+    onReadTimeout,
   );
   return { syncId };
 }
@@ -306,7 +310,8 @@ export function triggerLibrarySync(
         syncId,
         libraryKey,
         signal,
-        (audit) => runLibrarySync(plex, serverId, libraryKey, makeReporter(syncId), audit),
+        (audit) =>
+          runLibrarySync(plex.forSync(signal), serverId, libraryKey, makeReporter(syncId), audit),
       ),
   );
   return { syncId };

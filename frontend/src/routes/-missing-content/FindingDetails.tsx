@@ -1,4 +1,4 @@
-import { ArrowUpRight, ChevronDown, Clock3, EyeOff } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Clock3 } from "lucide-react";
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
 import { findingPresentation } from "./findingPresentation.ts";
 
@@ -18,7 +18,14 @@ function Identity({ tmdb, imdb }: { tmdb: string[]; imdb: string[] }) {
     </dl>
   );
 }
-function ServiceLink({ row, ratingKey }: { row: Row; ratingKey?: string }) {
+function ServiceLink(
+  { row, ratingKey, primary = false, onHandoff }: {
+    row: Row;
+    ratingKey?: string;
+    primary?: boolean;
+    onHandoff?: () => void;
+  },
+) {
   const service = ratingKey === undefined ? "Radarr" : "Plex";
   const href = ratingKey === undefined
     ? `/api/tools/missing-content/open/${row.instanceId}/${
@@ -27,17 +34,30 @@ function ServiceLink({ row, ratingKey }: { row: Row; ratingKey?: string }) {
     : `/api/tools/missing-content/plex/${encodeURIComponent(ratingKey)}`;
   return (
     <a
-      className="missing-evidence-action"
+      className={primary ? "btn btn-sm btn-primary" : "missing-evidence-action"}
+      onClick={onHandoff}
       href={href}
       target="_blank"
       rel="noreferrer"
-      aria-label={`Open ${service}`}
+      aria-label={primary ? `Open in ${service}` : `Open ${service}`}
     >
-      {service}
+      {primary ? `Open in ${service}` : service}
       <ArrowUpRight />
     </a>
   );
 }
+function primaryRatingKey(row: Row) {
+  const matches = row.evidence.matches;
+  return (row.type === "version" || row.evidence.diagnosis?.code === "metadata_ids_missing") &&
+      matches.length === 1
+    ? matches[0].ratingKey
+    : undefined;
+}
+
+export function MoviePrimaryAction({ row, onHandoff }: { row: Row; onHandoff: () => void }) {
+  return <ServiceLink row={row} ratingKey={primaryRatingKey(row)} primary onHandoff={onHandoff} />;
+}
+
 function KeyEvidence({ row }: { row: Row }) {
   const { movie, matches } = row.evidence;
   const match = matches.length === 1 ? matches[0] : null;
@@ -71,10 +91,12 @@ function KeyEvidence({ row }: { row: Row }) {
                 <span className="sr-only">Open service</span>
               </th>
               <td>
-                <ServiceLink row={row} />
+                {(row.stale || primaryRatingKey(row)) && <ServiceLink row={row} />}
               </td>
               <td>
-                <ServiceLink row={row} ratingKey={match.ratingKey} />
+                {(row.stale || primaryRatingKey(row) !== match.ratingKey) && (
+                  <ServiceLink row={row} ratingKey={match.ratingKey} />
+                )}
               </td>
             </tr>
           </tfoot>
@@ -87,7 +109,7 @@ function KeyEvidence({ row }: { row: Row }) {
       <div className="missing-key-evidence missing-candidate-list">
         <div className="missing-evidence-heading">
           <span className="missing-evidence-label">Radarr</span>
-          <ServiceLink row={row} />
+          {(row.stale || primaryRatingKey(row)) && <ServiceLink row={row} />}
         </div>
         <span className="missing-evidence-label">Plex matches</span>
         {matches.slice(0, 3).map((candidate) => (
@@ -116,7 +138,7 @@ function KeyEvidence({ row }: { row: Row }) {
         <dt>Radarr file</dt>
         <dd className="missing-fact-action">
           <span>{movie.path ? fileName(movie.path) : "File details unavailable"}</span>
-          <ServiceLink row={row} />
+          {(row.stale || primaryRatingKey(row)) && <ServiceLink row={row} />}
         </dd>
       </div>
       {row.type === "version" && match
@@ -127,7 +149,9 @@ function KeyEvidence({ row }: { row: Row }) {
               <span>
                 {match.paths.length ? match.paths.map(fileName).join(" · ") : "Path not provided"}
               </span>
-              <ServiceLink row={row} ratingKey={match.ratingKey} />
+              {(row.stale || primaryRatingKey(row) !== match.ratingKey) && (
+                <ServiceLink row={row} ratingKey={match.ratingKey} />
+              )}
             </dd>
           </div>
         )
@@ -136,16 +160,16 @@ function KeyEvidence({ row }: { row: Row }) {
             <dt>Plex match</dt>
             <dd className="missing-fact-action">
               <span>{match ? match.title : "No matching movie ID found"}</span>
-              {match && <ServiceLink row={row} ratingKey={match.ratingKey} />}
+              {match && (row.stale || primaryRatingKey(row) !== match.ratingKey) && (
+                <ServiceLink row={row} ratingKey={match.ratingKey} />
+              )}
             </dd>
           </div>
         )}
     </dl>
   );
 }
-export function FindingDetails(
-  { row, dismiss, disabled }: { row: Row; dismiss: (row: Row) => void; disabled: boolean },
-) {
+export function FindingDetails({ row }: { row: Row }) {
   const view = findingPresentation(row);
   const { movie, matches } = row.evidence;
   return (
@@ -155,6 +179,10 @@ export function FindingDetails(
           <Clock3 />Saved evidence from an earlier audit. Sync Librarian before acting on it.
         </p>
       )}
+      <div className="missing-next-step">
+        <h3>Next step</h3>
+        <p>{view.nextStep}</p>
+      </div>
       <div className="missing-evidence-intro">
         <div>
           <h3 className="missing-problem-title">{view.headline}</h3>
@@ -162,27 +190,58 @@ export function FindingDetails(
         </div>
       </div>
       <KeyEvidence row={row} />
-      <div className="missing-next-step">
-        <h3>Next step</h3>
-        <p>{view.nextStep}</p>
-      </div>
       <div className="missing-detail-footer">
         <details className="missing-technical">
           <summary>
             Technical details<ChevronDown />
           </summary>
-          <div className="missing-evidence-grid">
+          <div className="incident-record">
+            <section>
+              <h3>Catalog check</h3>
+              <p>{row.evidence.reason}</p>
+              <dl>
+                <div>
+                  <dt>First seen</dt>
+                  <dd>{timestamp(row.firstSeen)}</dd>
+                </div>
+                <div>
+                  <dt>Last checked</dt>
+                  <dd>{timestamp(row.lastSeen)}</dd>
+                </div>
+              </dl>
+            </section>
             <section>
               <h3>Radarr file</h3>
-              <code>{movie.path ?? "Path not provided"}</code>
+              <dl>
+                <div>
+                  <dt>File path</dt>
+                  <dd>
+                    <code>{movie.path ?? "Path not provided"}</code>
+                  </dd>
+                </div>
+                <div>
+                  <dt>Comparison path</dt>
+                  <dd>
+                    {row.evidence.comparablePath && row.evidence.comparablePath === movie.path
+                      ? "Same as file path"
+                      : row.evidence.comparablePath
+                      ? <code>{row.evidence.comparablePath}</code>
+                      : "Trusted file comparison unavailable"}
+                  </dd>
+                </div>
+              </dl>
               <Identity
                 tmdb={movie.tmdb ? [movie.tmdb] : []}
                 imdb={movie.imdb ? [movie.imdb] : []}
               />
               <dl>
                 <div>
-                  <dt>Movie / file ID</dt>
-                  <dd>{row.movieId} / {movie.fileId ?? "Unknown"}</dd>
+                  <dt>Radarr movie ID</dt>
+                  <dd>{row.movieId}</dd>
+                </div>
+                <div>
+                  <dt>Radarr file ID</dt>
+                  <dd>{movie.fileId ?? "Unknown"}</dd>
                 </div>
                 <div>
                   <dt>Imported</dt>
@@ -195,8 +254,8 @@ export function FindingDetails(
               </dl>
             </section>
             <section>
-              <h3>Plex files</h3>
-              {!matches.length && <p className="missing-no-match">No matching entries.</p>}
+              <h3>Plex matches</h3>
+              {!matches.length && <p>No matching catalog entries.</p>}
               {matches.map((match) => (
                 <div key={match.ratingKey}>
                   <a
@@ -215,22 +274,7 @@ export function FindingDetails(
               ))}
             </section>
           </div>
-          <p className="missing-technical-label">Comparison path</p>
-          <code>{row.evidence.comparablePath ?? "Trusted file comparison unavailable"}</code>
-          <p className="missing-audit-reason">Recorded reason: {row.evidence.reason}</p>
-          <p className="missing-audit-reason">
-            First seen {timestamp(row.firstSeen)} · Checked {timestamp(row.lastSeen)}
-          </p>
         </details>
-        <button
-          className="missing-hide-finding"
-          type="button"
-          disabled={disabled}
-          onClick={() => dismiss(row)}
-        >
-          <EyeOff />
-          {row.dismissed ? "Restore finding" : "Hide finding"}
-        </button>
       </div>
     </div>
   );

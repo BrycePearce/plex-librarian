@@ -96,6 +96,7 @@ export interface RadarrMovieMonitorIdentity {
 }
 
 export interface SonarrSeriesEpisode {
+  tvdbId?: number;
   id: number;
   seriesId: number;
   seasonNumber: number;
@@ -105,6 +106,7 @@ export interface SonarrSeriesEpisode {
 }
 
 export interface SonarrSeriesEpisodeFile {
+  importedAt?: number;
   id: number;
   seriesId: number;
   path: string;
@@ -624,6 +626,22 @@ export class ArrClient {
     };
   }
 
+  async sonarrSeriesIdentity(id: number) {
+    const series = await this.boundedRequest<Record<string, unknown>>(
+      `/series/${id}`,
+      256 * 1024,
+      'tracked series identity',
+    );
+    if (
+      series?.id !== id || typeof series.title !== 'string' ||
+      typeof series.tvdbId !== 'number' || !Number.isSafeInteger(series.tvdbId) ||
+      series.tvdbId <= 0
+    ) {
+      throw new ArrApiError('Unconfirmed tracked series identity');
+    }
+    return { id, title: series.title, tvdbId: series.tvdbId, titleSlug: series.titleSlug };
+  }
+
   async sonarrSeriesSnapshot(seriesId: number): Promise<SonarrSeriesSnapshot> {
     if (this.type !== 'sonarr' || !Number.isSafeInteger(seriesId) || seriesId <= 0) {
       throw new ArrApiError('A positive Sonarr series ID is required');
@@ -681,6 +699,10 @@ export class ArrClient {
         seasonNumber,
         episodeNumber,
         episodeFileId,
+        ...(typeof value.tvdbId === 'number' && Number.isSafeInteger(value.tvdbId) &&
+            value.tvdbId > 0
+          ? { tvdbId: value.tvdbId }
+          : {}),
         monitored: value.monitored,
       };
     });
@@ -716,6 +738,9 @@ export class ArrClient {
         path,
         relativePath,
         size,
+        ...(typeof value.dateAdded === 'string' && Number.isFinite(Date.parse(value.dateAdded))
+          ? { importedAt: Math.floor(Date.parse(value.dateAdded) / 1000) }
+          : {}),
         episodeIds: [...(owners.get(id) ?? [])].sort((a, b) => a - b),
       };
     });

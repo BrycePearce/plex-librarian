@@ -1,3 +1,4 @@
+import { clearInterruptedAuditStages } from './features/missingContent/store.ts';
 import { resolve } from '@std/path';
 import { createApp } from './app.ts';
 import { runMigrations } from './db/migrate.ts';
@@ -15,6 +16,7 @@ await runMigrations(
 
 // Any sync that was 'pending' at startup was orphaned by a previous crash.
 await failAllPendingSyncs();
+clearInterruptedAuditStages();
 
 void startupSyncIfStale();
 startScheduler();

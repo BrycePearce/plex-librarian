@@ -1,0 +1,20 @@
+import type { QueueIssue } from "../../../../shared/missingIncidents.ts";
+export const pack: QueueIssue = {
+  id: "pack",
+  type: "queue",
+  service: "Sonarr",
+  instanceId: 1,
+  libraryKey: "tv",
+  title: "Batman (1966) · Season 3",
+  dismissed: false,
+  stale: false,
+  lastSeen: 1,
+  release: "Batman.1966.S03",
+  members: 2,
+  warning: "Series title mismatch. Matched by grab history",
+  seriesUrl: "http://sonarr.invalid/series/batman-1966",
+  managerUrl: "http://sonarr.invalid/activity/queue",
+  instruction: "Select Manual Import for this release.",
+  diagnosis: "Matched by grab history",
+  catalog: { available: [], missing: ["S03E01", "S03E02"], checked: 1 },
+};

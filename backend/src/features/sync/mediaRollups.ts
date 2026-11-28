@@ -66,7 +66,7 @@ export async function syncShowSizes(
   // entire episode stream is drained (see seasonMap's own comment above).
   const episodeVersions: PlexEpisodeMediaVersion[] = [];
 
-  for await (const page of plex.libraryEpisodes(lib.key)) {
+  for await (const page of plex.libraryEpisodes(lib.key, lib.title)) {
     for (const ep of page.episodes) {
       const agg = seasonMap.get(ep.seasonRatingKey);
       if (agg) {
@@ -363,7 +363,7 @@ export async function syncArtistSizes(
   const yieldIfNeeded = createSyncYield();
   const artistTotals = new Map<string, number>();
 
-  for await (const page of plex.libraryTracks(lib.key)) {
+  for await (const page of plex.libraryTracks(lib.key, lib.title)) {
     for (const track of page) {
       if (track.fileSize == null) continue;
       artistTotals.set(

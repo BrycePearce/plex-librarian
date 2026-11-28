@@ -94,7 +94,7 @@ export async function syncLibraryHistory(
 
   const counts = withTransaction((client) => new HistoryCounts(client));
   try {
-    for await (const page of plex.libraryHistory(lib.key)) {
+    for await (const page of plex.libraryHistory(lib.key, lib.title)) {
       const pageMaxViewedAt = new Map<string, number>();
       const pageSeasonMaxViewedAt = new Map<string, {
         showRatingKey: string;

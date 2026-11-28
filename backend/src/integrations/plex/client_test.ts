@@ -1,5 +1,59 @@
 import { assertEquals, assertRejects } from '@std/assert';
-import { extractExternalIds, mapActiveSessions, PlexClient } from './client.ts';
+import {
+  extractExternalIds,
+  mapActiveSessions,
+  PlexClient,
+  PlexSyncReadTimeout,
+} from './client.ts';
+
+Deno.test('sync retries a timed-out inventory body and yields the recovered page once', async () => {
+  const offsets: string[] = [];
+  const client = new PlexClient('http://fixture.invalid', 'token', undefined, (_url, init) => {
+    offsets.push(new Headers(init?.headers).get('X-Plex-Container-Start')!);
+    if (offsets.length === 1) {
+      return Promise.resolve(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new DOMException('timeout', 'TimeoutError'));
+            },
+          }),
+        ),
+      );
+    }
+    return Promise.resolve(Response.json({ MediaContainer: { totalSize: 0, Metadata: [] } }));
+  }).forSync(new AbortController().signal);
+  assertEquals(await Array.fromAsync(client.libraryItems('1')), [
+    { items: [], mediaVersions: [], auditMetadata: [] },
+  ]);
+  assertEquals(offsets, ['0', '0']);
+});
+
+Deno.test('sync history timeout reports the library, page, deadline and last attempt', async () => {
+  let calls = 0;
+  const client = new PlexClient('http://fixture.invalid', 'token', undefined, () => {
+    calls++;
+    return Promise.reject(new DOMException('timeout', 'TimeoutError'));
+  }).forSync(new AbortController().signal);
+  await assertRejects(
+    () => client.libraryHistory('1', 'Movies').next(),
+    PlexSyncReadTimeout,
+    'Movies watch history at offset 0 (30s deadline, attempt 2)',
+  );
+  assertEquals(calls, 2);
+});
+
+Deno.test('aborting a sync during timeout backoff prevents a second request', async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const client = new PlexClient('http://fixture.invalid', 'token', undefined, () => {
+    calls++;
+    setTimeout(() => controller.abort(new Error('sync stopped')), 0);
+    return Promise.reject(new DOMException('timeout', 'TimeoutError'));
+  }).forSync(controller.signal);
+  await assertRejects(() => client.libraries(), Error, 'sync stopped');
+  assertEquals(calls, 1);
+});
 
 Deno.test('deleteMedia records actual successful and accepted service responses', async () => {
   for (

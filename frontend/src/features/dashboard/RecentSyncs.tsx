@@ -94,7 +94,7 @@ function SyncRow({
         {sync.finishedAt ? formatDuration(sync.finishedAt - sync.startedAt) : "—"}
       </td>
       <td className="text-sm font-mono">
-        {(sync.itemsProcessed ?? 0).toLocaleString()}
+        {sync.status === "success" ? sync.itemsProcessed?.toLocaleString() ?? "—" : "—"}
       </td>
     </tr>
   );

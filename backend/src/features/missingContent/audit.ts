@@ -1,3 +1,14 @@
+import { publishShowLookups, stageLocalShowTitles, unmatchedTitleKeys } from './showLookup.ts';
+import {
+  compareTv,
+  stageTvPage,
+  trackedPack,
+  type TrackedSeries,
+  tvFingerprint,
+  tvMappings,
+} from './tv.ts';
+import { ArrClient } from '../../integrations/arr/client.ts';
+import { beginQueue, checkQueue, managers } from './queue.ts';
 import { createSyncYield } from '../sync/cooperativeYield.ts';
 import { withTransaction } from '../../db/index.ts';
 import type { PlexClient, PlexRawMetadata } from '../../integrations/plex/index.ts';
@@ -8,10 +19,11 @@ import {
   providerIds,
   trustedPath,
 } from './model.ts';
-import { readInventory } from './inventory.ts';
+import { readMovies } from './inventory.ts';
 import { clearStage, configuration, execute, type Mapping, rows } from './store.ts';
 
 export interface AuditSink {
+  tvComplete?(key: string): void;
   page(libraryKey: string, raw: PlexRawMetadata[] | undefined): void;
   complete(libraryKey: string): void;
 }
@@ -26,9 +38,17 @@ export async function withMissingAudit<T>(
 ): Promise<T> {
   const config = withTransaction((db) => configuration(db, serverId));
   const scopes = config.mappings.filter((m) => libraryKey === null || m.library_key === libraryKey);
+  const queueManagers = withTransaction((db) => managers(db, serverId, libraryKey));
   const now = Math.floor(Date.now() / 1000);
   const complete = new Set<string>();
   const invalid = new Set<string>();
+  const generations = new Map(queueManagers.map((m) => [m.id, beginQueue(serverId, m)]));
+  const mappings = withTransaction((db) => tvMappings(db, serverId));
+  const tvScopes = mappings.filter((m) => libraryKey === null || libraryKey === m.library);
+  const tvHash = withTransaction((db) => tvFingerprint(db, serverId, config.fingerprint));
+  const tvDone = new Set<string>();
+  const lookupShows = libraryKey === null && queueManagers.some((m) => m.type === 'sonarr');
+  let syncCompleted = false;
   let identityOK = false;
   const stillCurrent = () =>
     withTransaction((db) =>
@@ -43,6 +63,27 @@ export async function withMissingAudit<T>(
       configuration(db, serverId).fingerprint === config.fingerprint
     );
   withTransaction((db) => {
+    execute(
+      db,
+      "DELETE FROM missing_tv_stage WHERE sync NOT IN (SELECT id FROM sync_log WHERE status='pending')",
+    );
+    if (lookupShows) {
+      execute(
+        db,
+        "UPDATE missing_queue_incidents SET show_lookup=json_set(show_lookup,'$.stale',json('true')) WHERE show_lookup IS NOT NULL AND instance_id IN (SELECT id FROM arr_instances WHERE server_id=?)",
+        serverId,
+      );
+    }
+    for (const m of tvScopes) {
+      execute(
+        db,
+        `INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,reason) VALUES(?,?,?,?,0,'Plex or manager coverage incomplete.') ON CONFLICT(instance,library) DO UPDATE SET sync=excluded.sync,fingerprint=excluded.fingerprint,complete=0,reason=excluded.reason`,
+        m.instance,
+        m.library,
+        syncId,
+        tvHash,
+      );
+    }
     // Crash leftovers are never publication candidates. Do not touch another active run.
     for (const table of ['plex', 'keys', 'movies', 'queue', 'findings']) {
       execute(
@@ -69,14 +110,12 @@ export async function withMissingAudit<T>(
       );
     }
   });
-  if (scopes.length) {
-    try {
-      identityOK = (await plex.identity()) === config.server?.machine_identifier;
-    } catch { /* Keep saved findings stale. */ }
-  }
   const sink: AuditSink = {
+    tvComplete(key) {
+      tvDone.add(key);
+    },
     page(key, raw) {
-      if (!identityOK || !scopes.some((s) => s.library_key === key) || signal.aborted) return;
+      if (!scopes.some((s) => s.library_key === key) || signal.aborted) return;
       if (!raw) {
         invalid.add(key);
         return;
@@ -157,7 +196,144 @@ export async function withMissingAudit<T>(
   const finish = async () => {
     const yieldIfNeeded = createSyncYield(20);
     try {
-      for (const instance of config.instances) {
+      if (scopes.length || syncCompleted && (tvScopes.length || lookupShows)) {
+        try {
+          identityOK = await plex.identity() === config.server?.machine_identifier;
+        } catch { /* Prior results stay stale. */ }
+      }
+      for (const instance of queueManagers) {
+        if (!stillCurrent()) break;
+        const queue = await checkQueue(
+          serverId,
+          instance,
+          signal,
+          fetchImpl,
+          syncId,
+          generations.get(instance.id),
+        );
+        const generationCurrent = () =>
+          stillCurrent() &&
+          withTransaction((db) =>
+            rows(
+              db,
+              'SELECT 1 FROM missing_queue_checks WHERE instance_id=? AND generation=?',
+              instance.id,
+              generations.get(instance.id)!,
+            ).length === 1
+          );
+        if (instance.type === 'sonarr') {
+          if (lookupShows && syncCompleted && identityOK && queue.complete && generationCurrent()) {
+            const wanted = new Set(withTransaction((db) => unmatchedTitleKeys(db, instance.id)));
+            if (
+              wanted.size && await stageLocalShowTitles(serverId, syncId, tvDone, wanted, signal) &&
+              generationCurrent()
+            ) {
+              withTransaction((db) =>
+                publishShowLookups(db, serverId, syncId, instance.id, tvDone)
+              );
+            }
+          }
+          const assigned = mappings.filter((m) => m.instance === instance.id);
+          if (
+            syncCompleted && identityOK && queue.complete && assigned.length === 1 &&
+            tvDone.has(assigned[0].library) && generationCurrent()
+          ) {
+            const library = assigned[0].library;
+            try {
+              const ids = withTransaction((db) =>
+                rows<{ series: number }>(
+                  db,
+                  `SELECT DISTINCT series FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} LIMIT 13`,
+                  instance.id,
+                )
+              );
+              if (!ids.length) continue;
+              if (ids.length > 12) throw Error('Tracked series coverage exceeds budget');
+              const deadline = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+              const arr = new ArrClient(
+                'sonarr',
+                instance.url,
+                instance.api_key,
+                (url, init) => fetchImpl(url, { ...init, redirect: 'error', signal: deadline }),
+              );
+              const series: TrackedSeries[] = [];
+              let remaining = 20000;
+              withTransaction((db) => {
+                execute(
+                  db,
+                  'DELETE FROM missing_tv_stage WHERE sync=? AND library=?',
+                  syncId,
+                  library,
+                );
+                execute(
+                  db,
+                  "DELETE FROM missing_stage_keys WHERE sync_id=? AND library_key=? AND kind='tvpath'",
+                  syncId,
+                  library,
+                );
+              });
+              for (const { series: id } of ids) {
+                const target = await arr.sonarrSeriesIdentity(id);
+                const matches = withTransaction((db) =>
+                  rows<{ rating_key: string }>(
+                    db,
+                    "SELECT rating_key FROM items INDEXED BY items_server_tvdb_id_idx WHERE server_id=? AND tvdb_id=? AND library_key=? AND type='show' LIMIT 2",
+                    serverId,
+                    target.tvdbId,
+                    library,
+                  )
+                );
+                if (matches.length !== 1) throw Error('Tracked show identity unconfirmed');
+                for await (
+                  const { type, page } of plex.trackedShowPages(
+                    library,
+                    matches[0].rating_key,
+                    target.tvdbId,
+                    remaining,
+                    deadline,
+                  )
+                ) {
+                  if (type === 'episode') remaining -= page.length;
+                  withTransaction((db) =>
+                    stageTvPage(
+                      db,
+                      syncId,
+                      library,
+                      type,
+                      page,
+                      config.plexRoots.filter((r) => r.library_key === library),
+                    )
+                  );
+                }
+                series.push(target);
+              }
+              await compareTv(
+                syncId,
+                instance,
+                library,
+                deadline,
+                fetchImpl,
+                () =>
+                  generationCurrent() &&
+                  withTransaction((db) =>
+                    tvFingerprint(db, serverId, config.fingerprint) === tvHash
+                  ),
+                config.arrRoots.filter((r) => r.instance_id === instance.id),
+                series,
+              );
+            } catch {
+              withTransaction((db) =>
+                execute(
+                  db,
+                  "UPDATE missing_tv_scopes SET reason='Series identity, import history or inventory coverage incomplete. Earlier findings retained.' WHERE instance=? AND sync=?",
+                  instance.id,
+                  syncId,
+                )
+              );
+            }
+          }
+          continue;
+        }
         const instanceScopes = scopes.filter((s) => s.instance_id === instance.id);
         if (!instanceScopes.length) continue;
         const eligible = instanceScopes.filter((s) => identityOK && complete.has(s.library_key));
@@ -168,7 +344,13 @@ export async function withMissingAudit<T>(
           );
         }
         if (!eligible.length) continue;
-        if (!stillCurrent()) {
+        if (!queue.catalogComplete) {
+          for (const scope of eligible) {
+            markFailed(scope, 'Manager queue incomplete; previous findings retained.');
+          }
+          continue;
+        }
+        if (!generationCurrent()) {
           for (const scope of eligible) {
             markFailed(
               scope,
@@ -198,7 +380,7 @@ export async function withMissingAudit<T>(
             });
             batch = [];
           };
-          await readInventory(
+          await readMovies(
             instance.url,
             instance.api_key,
             controller.signal,
@@ -209,17 +391,6 @@ export async function withMissingAudit<T>(
                 await yieldIfNeeded();
               }
             },
-            (id, movieId) =>
-              withTransaction((db) =>
-                execute(
-                  db,
-                  'INSERT INTO missing_stage_queue VALUES(?,?,?,?)',
-                  syncId,
-                  instance.id,
-                  id,
-                  movieId,
-                )
-              ),
             fetchImpl,
           );
           flush();
@@ -324,7 +495,7 @@ export async function withMissingAudit<T>(
               after = batch[batch.length - 1].movie_id;
               await yieldIfNeeded();
             }
-            if (!stillCurrent()) throw new Error('Obsolete audit');
+            if (!generationCurrent()) throw new Error('Obsolete audit');
             withTransaction((db) => {
               // Guard against an older run completing after a replacement audit.
               if (
@@ -386,11 +557,16 @@ export async function withMissingAudit<T>(
         }
       }
     } finally {
+      withTransaction((db) => {
+        execute(db, 'DELETE FROM missing_tv_stage WHERE sync=?', syncId);
+      });
       clearStage(syncId);
     }
   };
   try {
-    return await task(sink);
+    const result = await task(sink);
+    syncCompleted = true;
+    return result;
   } finally {
     await finish();
   }

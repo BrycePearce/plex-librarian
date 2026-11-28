@@ -1,85 +1,67 @@
-import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MissingContentResponse } from "../../../shared/missingContent.ts";
+import { useAnySyncStatus } from "../lib/useLibrarySync.tsx";
 import { requireAuth } from "../lib/requireAuth.ts";
 import { apiFetch } from "../lib/api/client.ts";
-import { PageHeader, workspaceToneClass } from "../components/Workspace.tsx";
-import { FileQuestion } from "lucide-react";
+import type { IssueSource } from "./-missing-content/issueSource.ts";
 import { MissingContentView } from "./-missing-content/MissingContentView.tsx";
-import "./missing-content.css";
+import type { IssuePage } from "../../../shared/missingIncidents.ts";
 
+const base = "/tools/missing-content/incidents";
+const post = (path: string, data: unknown) => ({
+  path: base + path,
+  init: { method: "POST", body: JSON.stringify(data) },
+});
+const source: IssueSource = {
+  list: (f, signal) =>
+    apiFetch<IssuePage>(
+      base + "?" +
+        new URLSearchParams({
+          ...f,
+          memberCounts: "false",
+          offset: String(f.offset),
+          dismissed: String(f.dismissed),
+        }),
+      { signal },
+    ),
+  check: async (server, instanceId, library, id) => {
+    const { path, init } = post("/check", { server, instanceId, library });
+    const r = await apiFetch<{ complete: boolean; message?: string; syncId?: number }>(path, init);
+    const outcome = async (fallback: string) =>
+      id
+        ? (await apiFetch<{ message: string }>(base + "/outcome?id=" + encodeURIComponent(id)))
+          .message
+        : fallback;
+    if (r.message) return r.message;
+    if (r.syncId) {
+      for (let i = 0; i < 60; i++) {
+        const status = await apiFetch<{ status: string }>("/sync/" + r.syncId);
+        if (status.status !== "pending") {
+          return status.status === "success"
+            ? outcome(
+              library
+                ? "Sync finished. Review the updated library check."
+                : "Sync finished. Review the updated queue check.",
+            )
+            : "Catalog check incomplete. Earlier evidence is still shown.";
+        }
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+      return "Catalog sync is still running. Reopen this page after it finishes.";
+    }
+    return r.complete
+      ? outcome("Queue checked. Cleared warnings have left the active list.")
+      : "Queue check incomplete. Earlier findings are still shown.";
+  },
+  dismiss: async (row) => {
+    const { path, init } = post("/dismiss", { id: row.id, dismissed: !row.dismissed });
+    await apiFetch(path, init);
+  },
+};
 export const Route = createFileRoute("/tools/missing-content")({
   beforeLoad: ({ context }) => requireAuth(context.queryClient),
   component: MissingContentPage,
 });
 export function MissingContentPage() {
-  const [filters, setFilters] = useState({
-    type: "review",
-    library: "",
-    instance: "",
-    dismissed: false,
-    offset: 0,
-  });
-  const client = useQueryClient();
-  const query = useQuery({
-    queryKey: ["missing-content", filters],
-    // Preserve the controls/options while a new filter or page is loading.
-    placeholderData: keepPreviousData,
-    queryFn: ({ signal }) =>
-      apiFetch<MissingContentResponse>(
-        `/tools/missing-content?${new URLSearchParams({
-          ...filters,
-          dismissed: String(filters.dismissed),
-          offset: String(filters.offset),
-        })}`,
-        { signal },
-      ),
-  });
-  const dismissal = useMutation({
-    mutationFn: (row: MissingContentResponse["rows"][number]) =>
-      apiFetch("/tools/missing-content/dismiss", {
-        method: "POST",
-        body: JSON.stringify({
-          instanceId: row.instanceId,
-          libraryKey: row.libraryKey,
-          movieId: row.movieId,
-          dismissed: !row.dismissed,
-        }),
-      }),
-    onSuccess: () => client.invalidateQueries({ queryKey: ["missing-content"] }),
-  });
-  return (
-    <div className={`workspace-page ${workspaceToneClass("coral")} missing-page`}>
-      <PageHeader
-        eyebrow="Library health"
-        title="Missing Content"
-        icon={FileQuestion}
-        description="Find Radarr imports missing from Plex."
-      />
-      {query.isPending && (
-        <div className="missing-loading" role="status">
-          <span className="loading loading-spinner loading-sm" />Loading your audit…
-        </div>
-      )}
-      {query.error && (
-        <div role="alert" className="missing-error">
-          Couldn’t load findings.<button type="button" onClick={() => query.refetch()}>
-            Try again
-          </button>
-        </div>
-      )}
-      {query.data && (
-        <MissingContentView
-          data={query.data}
-          filters={filters}
-          busy={query.isFetching}
-          update={(next) => setFilters((current) => ({ ...current, offset: 0, ...next }))}
-          dismiss={(row) => dismissal.mutate(row)}
-          dismissing={dismissal.isPending}
-          dismissalError={!!dismissal.error}
-        />
-      )}
-    </div>
-  );
+  const { isSyncing } = useAnySyncStatus();
+  return <MissingContentView source={source} syncing={isSyncing} />;
 }

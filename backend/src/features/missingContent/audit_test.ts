@@ -13,6 +13,7 @@ const { withTransaction } = await import('../../db/index.ts');
 const { execute, rows } = await import('./store.ts');
 const { withMissingAudit } = await import('./audit.ts');
 const { default: router } = await import('./route.ts');
+const { PlexClient: FixturePlexClient } = await import('../../integrations/plex/index.ts');
 const plex = { identity: () => Promise.resolve('active') } as unknown as PlexClient;
 function reset() {
   withTransaction((db) => {
@@ -392,4 +393,458 @@ Deno.test('review and unverified views filter before pagination and share scoped
   const otherLibrary = await page('?type=review&library=4k');
   assertEquals(otherLibrary.total, 65);
   assertEquals(otherLibrary.overviewCounts?.unable, 0);
+});
+import type { IssueList } from '../../../../shared/missingIncidents.ts';
+const issues = async (query = ''): Promise<IssueList> => {
+  const res = await router.request('/incidents' + query);
+  assertEquals(res.status, 200);
+  return res.json();
+};
+function connectSonarr(mapped = false) {
+  withTransaction((db) => {
+    db.exec(
+      "INSERT INTO arr_instances(id,server_id,type,name,url,api_key,created_at,updated_at) VALUES(3,1,'sonarr','TV manager','http://sonarr.invalid/base','test',1,1)",
+    );
+    if (mapped) {
+      db.exec(
+        "INSERT INTO libraries(server_id,key,title,type,synced_at) VALUES(1,'tv','Television','show',1);INSERT INTO arr_library_mappings(server_id,library_key,arr_instance_id) VALUES(1,'tv',3)",
+      );
+    }
+  });
+}
+const warning = (id: number, downloadId: string, title: string, seriesId: number | null = 7) => ({
+  id,
+  episodeId: seriesId ? id : null,
+  seriesId,
+  title,
+  downloadId,
+  downloadClient: 'fixture',
+  trackedDownloadState: 'importBlocked',
+  trackedDownloadStatus: 'warning',
+  status: 'completed',
+  statusMessages: [{ title: 'Title mismatch', messages: ['Matched by grab history.'] }],
+});
+Deno.test('unified incidents group across pages, count distinct members, isolate generations and retain failed coverage', async () => {
+  reset();
+  connectSonarr();
+  await audit({ movies: Array.from({ length: 53 }, (_, i) => movie(i + 1)) });
+  const { checkQueue, beginQueue, managers } = await import('./queue.ts');
+  const m = withTransaction((db) => managers(db, 1).find((x) => x.type === 'sonarr')!);
+  const records = Array.from(
+    { length: 120 },
+    (_, i) =>
+      warning(
+        i + 1,
+        'season-' + (i < 34 ? 1 : i < 94 ? 2 : 3),
+        'Batman S' + (i < 34 ? 1 : i < 94 ? 2 : 3),
+      ),
+  );
+  records.unshift(
+    ...Array.from(
+      { length: 100 },
+      (_, i) => ({ ...warning(500 + i, 'other', 'Downloading'), status: 'downloading' }),
+    ),
+  );
+  records.push(warning(330, 'mignon', 'MIGNON', null));
+  const fetcher: typeof fetch = (input) => {
+    const url = new URL(String(input));
+    assertEquals(url.searchParams.get('includeUnknownSeriesItems'), 'true');
+    const start = (Number(url.searchParams.get('page')) - 1) * 200;
+    return Promise.resolve(
+      Response.json({ totalRecords: records.length, records: records.slice(start, start + 200) }),
+    );
+  };
+  const signal = new AbortController().signal;
+  assertEquals((await checkQueue(1, m, signal, fetcher)).complete, true);
+  let page = await issues('?type=queue');
+  assertEquals([page.total, page.episodes], [4, 120]);
+  assertEquals(page.rows.map((r) => r.type === 'queue' ? r.members : null), [34, 60, 26, 0]);
+  assertEquals((await issues('?library=unassigned')).total, 4);
+  assertEquals((await issues('?offset=50')).rows.length, 50);
+  assertEquals(
+    page.rows.every((r) =>
+      r.type === 'queue' && r.managerUrl === 'http://sonarr.invalid/base/activity/queue'
+    ),
+    true,
+  );
+  const generation = beginQueue(1, m);
+  records[201] = records[200];
+  assertEquals((await checkQueue(1, m, signal, fetcher)).complete, false);
+  assertEquals((await issues('?type=queue')).rows.every((r) => r.stale), true);
+  records.length = 0;
+  assertEquals((await checkQueue(1, m, signal, fetcher, undefined, generation)).complete, false);
+  page = await issues('?type=queue');
+  assertEquals(page.total, 4);
+  assertEquals((await checkQueue(1, m, signal, fetcher)).complete, true);
+  assertEquals((await issues('?type=queue')).total, 0);
+});
+function saveShow(rating: string, title: string, tvdb: number, year = 2020) {
+  withTransaction((db) =>
+    execute(
+      db,
+      "INSERT OR REPLACE INTO items(server_id,rating_key,library_key,title,type,tvdb_id,updated_at,year) VALUES(1,?,'tv',?,'show',?,1,?)",
+      rating,
+      title,
+      tvdb,
+      year,
+    )
+  );
+}
+function trackedPlex(
+  title: string,
+  episodes: () => PlexRawMetadata[],
+  calls: string[],
+  truncated = () => false,
+) {
+  return new FixturePlexClient('http://plex.invalid', 'token', 'client', (input) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    if (url.pathname === '/identity') {
+      return Promise.resolve(Response.json({ MediaContainer: { machineIdentifier: 'active' } }));
+    }
+    const show = {
+      type: 'show',
+      ratingKey: 'b',
+      librarySectionID: 'tv',
+      title,
+      Guid: [{ id: 'tvdb://70' }],
+    };
+    assertEquals(url.searchParams.get('includeGuids'), '1');
+    const leaves = url.pathname === '/library/metadata/b/allLeaves';
+    if (!leaves) assertEquals(url.pathname, '/library/metadata/b');
+    const page = leaves ? episodes() : [show];
+    return Promise.resolve(
+      Response.json({
+        MediaContainer: {
+          size: page.length,
+          totalSize: page.length + Number(leaves && truncated()),
+          Metadata: page,
+        },
+      }),
+    );
+  });
+}
+Deno.test('mapped Sonarr pack preserves membership across external import, partial Plex indexing, and resolution', async () => {
+  reset();
+  connectSonarr(true);
+  const hash = 'a'.repeat(40);
+  let queued = true, indexed = 1, malformed = false;
+  const series = { id: 7, tvdbId: 70, title: 'Batman' };
+  const episodes = [1, 2, 3].map((i) => ({
+    id: i,
+    seriesId: 7,
+    seasonNumber: 3,
+    episodeNumber: i,
+    episodeFileId: 100 + i,
+    tvdbId: 1000 + i,
+    monitored: true,
+  }));
+  const files = episodes.map((e) => ({
+    id: e.episodeFileId,
+    seriesId: 7,
+    path: '/tv/' + e.id + '.mkv',
+    relativePath: e.id + '.mkv',
+    size: 100,
+    dateAdded: '2020-01-01T00:00:00Z',
+  }));
+  const calls: string[] = [];
+  const fetcher: typeof fetch = (input) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    const records = queued ? [warning(1, hash, 'Batman.S03'), warning(2, hash, 'Batman.S03')] : [];
+    const payload = url.pathname.endsWith('/queue')
+      ? { records, totalRecords: records.length }
+      : url.pathname.endsWith('/series') && url.pathname.includes('/history/')
+      ? episodes.slice(0, 2).map((e) => ({
+        eventType: 'downloadFolderImported',
+        downloadId: hash,
+        episodeId: e.id,
+        data: { fileId: String(e.episodeFileId), importedPath: files[e.id - 1].path },
+      }))
+      : url.pathname.endsWith('/series/7')
+      ? series
+      : url.pathname.endsWith('/episodefile')
+      ? files
+      : episodes;
+    return Promise.resolve(Response.json(payload));
+  };
+  const plexCalls: string[] = [];
+  let truncated = false, foreign = false;
+  saveShow('b', 'Batman', 70);
+  withTransaction((db) =>
+    db.exec(
+      "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<999) INSERT INTO items(server_id,rating_key,library_key,title,type,tvdb_id,updated_at) SELECT 1,'show'||i,'tv','Unrelated','show',1000+i,1 FROM n",
+    )
+  );
+  const scopedPlex = trackedPlex(
+    'Batman',
+    () =>
+      episodes.slice(0, indexed).map((e) => ({
+        type: 'episode',
+        ratingKey: 'e' + e.id,
+        title: 'Episode',
+        index: e.id,
+        parentIndex: 3,
+        parentRatingKey: 's',
+        grandparentRatingKey: foreign ? 'unrelated' : 'b',
+        Guid: [{ id: malformed ? 'imdb://tt55' : 'tvdb://' + e.tvdbId }],
+        Media: [{ Part: [{ file: '/plex/' + e.id + '.mkv' }] }],
+      })),
+    plexCalls,
+    () => truncated,
+  );
+  let sync = 1;
+  const run = () =>
+    withMissingAudit(
+      scopedPlex,
+      1,
+      withTransaction((db) => {
+        execute(
+          db,
+          "INSERT INTO sync_log(id,server_id,started_at,status,items_processed) VALUES(?,1,1,'pending',0)",
+          ++sync,
+        );
+        return sync;
+      }),
+      'tv',
+      new AbortController().signal,
+      (sink) => {
+        if (sync === 2) assertEquals([...calls, ...plexCalls], []);
+        sink.tvComplete!('tv');
+        return Promise.resolve();
+      },
+      fetcher,
+    );
+  await run();
+  assertEquals(plexCalls, ['/identity', '/library/metadata/b', '/library/metadata/b/allLeaves']);
+  assertEquals(calls.map((path) => path.replace('/base/api/v3/', '')).sort(), [
+    'episode',
+    'episodefile',
+    'history/series',
+    'queue',
+    'series/7',
+  ]);
+  let page = await issues('?instance=3');
+  assertEquals(page.coverage.find((c) => c.libraryKey === 'tv')?.complete, true);
+  assertEquals(page.rows.every((r) => r.type === 'queue'), true);
+  queued = false;
+  await run();
+  const pack = (await issues('?type=queue')).rows[0];
+  assertEquals(pack?.type === 'queue' && pack.progress?.available, ['S03E01']);
+  assertEquals(pack?.type === 'queue' && pack.progress?.waiting, ['S03E02']);
+  malformed = true;
+  await run();
+  page = await issues('?type=queue');
+  assertEquals(page.rows[0].stale, true);
+  const outcome = async () =>
+    (await (await router.request('/incidents/outcome?id=' + encodeURIComponent(page.rows[0].id)))
+      .json()).message;
+  assertEquals((await outcome()).includes('Warning cleared'), true);
+  malformed = false;
+  truncated = true;
+  await run();
+  assertEquals((await issues('?type=queue')).rows[0].stale, true);
+  truncated = false;
+  foreign = true;
+  await run();
+  assertEquals((await issues('?type=queue')).rows[0].stale, true);
+  foreign = false;
+  indexed = 3;
+  await run();
+  assertEquals((await outcome()).includes('2 episodes verified'), true);
+  assertEquals((await issues('?instance=3')).total, 0);
+  plexCalls.length = calls.length = 0;
+  await run();
+  assertEquals(plexCalls, ['/identity']);
+  assertEquals(calls, ['/base/api/v3/queue']);
+});
+Deno.test('Selling Sunset retains an active import warning and hides a cleared episode gap', async () => {
+  reset();
+  connectSonarr(true);
+  let acquired = false, queued = true, plexOnly = false;
+  const source = 'fixture-nzb-77', other = 'different-release';
+  const ids = Array.from({ length: 11 }, (_, i) => i + 1);
+  const fetcher: typeof fetch = (input) => {
+    const path = new URL(String(input)).pathname;
+    const files = ids.filter((id) => id !== 11 || acquired).map((id) => ({
+      id,
+      seriesId: 7,
+      path: '/tv/' + id + '.mkv',
+      relativePath: id + '.mkv',
+      size: 500,
+      dateAdded: '2021-01-01T00:00:00Z',
+    }));
+    if (path.endsWith('/queue')) {
+      const records = queued ? [warning(11, source, 'Selling.Sunset.S09.COMPLETE')] : [];
+      if (plexOnly) records.push(warning(71, 'mignon', 'MIGNON.2023.S01.COMPLETE', null));
+      return Promise.resolve(Response.json({ records, totalRecords: records.length }));
+    }
+    const payload = path.includes('/history/')
+      ? files.map((f) => ({
+        seriesId: 7,
+        episodeId: f.id,
+        downloadId: f.id === 11 ? other : source,
+        eventType: 'downloadFolderImported',
+        data: { FileId: String(f.id), importedPath: f.path },
+      }))
+      : path.endsWith('/series/7')
+      ? { id: 7, tvdbId: 70, title: 'Selling Sunset', titleSlug: 'selling-sunset' }
+      : path.endsWith('/episodefile')
+      ? files
+      : ids.map((id) => ({
+        id,
+        seriesId: 7,
+        tvdbId: 100 + id,
+        seasonNumber: 9,
+        episodeNumber: id,
+        monitored: true,
+        episodeFileId: id === 11 && !acquired ? 0 : id,
+      }));
+    return Promise.resolve(Response.json(payload));
+  };
+  saveShow('b', 'Selling Sunset', 70);
+  const scopedPlex = trackedPlex(
+    'Selling Sunset',
+    () =>
+      ids.filter((id) => id !== 11 || acquired || plexOnly).map((id) => ({
+        type: 'episode',
+        title: 'Episode',
+        ratingKey: 'e' + id,
+        parentRatingKey: 's9',
+        grandparentRatingKey: 'b',
+        index: id,
+        parentIndex: 9,
+        Guid: [{ id: 'tvdb://' + (100 + id) }],
+        Media: [{ Part: [{ file: '/plex/' + id + '.mkv' }] }],
+      })),
+    [],
+  );
+  const run = () =>
+    withMissingAudit(scopedPlex, 1, 1, 'tv', new AbortController().signal, (sink) => {
+      sink.tvComplete!('tv');
+      return Promise.resolve();
+    }, fetcher);
+  await run();
+  assertEquals((await issues('?type=queue')).total, 1);
+  plexOnly = true;
+  await run();
+  const visible = await issues('?instance=3');
+  assertEquals(visible.rows.map((r) => r.type === 'queue' && r.release), [
+    'MIGNON.2023.S01.COMPLETE',
+  ]);
+  assertEquals(visible.coverage.find((c) => c.kind === 'catalog')?.complete, true);
+  const verified = (await issues('?type=queue')).rows.find((r) =>
+    r.title.startsWith('Selling Sunset')
+  )!;
+  assertEquals(verified.type === 'queue' && verified.catalog?.available.length, 11);
+  plexOnly = false;
+  queued = false;
+  await run();
+  assertEquals((await issues('?type=queue')).total, 0);
+  acquired = true;
+  await run();
+  assertEquals((await issues('?type=queue')).total, 0);
+  const outcome = await router.request('/incidents/outcome?id=' + encodeURIComponent(verified.id));
+  assertEquals((await outcome.json()).message.includes('Warning cleared'), true);
+  // A cleared pack whose only remaining episode was never acquired ages out of history.
+  acquired = false;
+  await run();
+  withTransaction((db) =>
+    db.exec(
+      "UPDATE missing_queue_incidents SET cleared_at=1 WHERE title='Selling.Sunset.S09.COMPLETE'",
+    )
+  );
+  await run();
+  assertEquals(
+    withTransaction((db) =>
+      db.prepare(
+        "SELECT count(*) FROM missing_queue_incidents WHERE title='Selling.Sunset.S09.COMPLETE'",
+      ).value()
+    ),
+    [0],
+  );
+});
+Deno.test('global sync saves title and year candidates for an ownerless queue entry without a provider lookup on page load', async () => {
+  reset();
+  connectSonarr(true);
+  const record = warning(71, 'unknown-series', 'MIGNON.2023.S01.COMPLETE', null);
+  const calls: string[] = [];
+  const fetcher: typeof fetch = (input) => {
+    const url = new URL(String(input));
+    calls.push(url.pathname);
+    const records = url.hostname === 'sonarr.invalid' ? [record] : [];
+    return Promise.resolve(Response.json({ records, totalRecords: records.length }));
+  };
+  const run = (years: number[], complete = true, large = false) =>
+    withMissingAudit(plex, 1, 1, null, new AbortController().signal, (sink) => {
+      withTransaction((db) =>
+        execute(db, "DELETE FROM items WHERE server_id=1 AND library_key='tv'")
+      );
+      years.forEach((year, i) => saveShow('show' + i, 'Mignon', i + 1, year));
+      if (large) {
+        withTransaction((db) =>
+          db.exec(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4097) INSERT INTO items(server_id,rating_key,library_key,title,type,updated_at) SELECT 1,'unrelated'||i,'tv','Unrelated','show',1 FROM n",
+          )
+        );
+      }
+      if (complete) sink.tvComplete!('tv');
+      return Promise.resolve();
+    }, fetcher);
+  const lookup = async () => {
+    const row = (await issues('?type=queue')).rows[0];
+    if (row.type !== 'queue') throw Error('Missing warning');
+    return row.showLookup;
+  };
+  await run([2023, 2021]);
+  const count = calls.length;
+  assertEquals((await lookup())?.ratingKey, 'show0');
+  assertEquals((await lookup())?.status, 'found');
+  assertEquals(calls.length, count);
+  assertEquals(calls.every((path) => path.endsWith('/queue')), true);
+  await run([2023, 2023]);
+  assertEquals((await lookup())?.status, 'ambiguous');
+  await run([2020]);
+  assertEquals((await lookup())?.status, 'unmatched');
+  await run([2023], true, true);
+  assertEquals((await lookup())?.stale, true);
+  await run([2023], false);
+  assertEquals((await lookup())?.stale, true);
+});
+
+Deno.test('playback during an ownerless title check cannot skip a show at a page boundary', async () => {
+  reset();
+  connectSonarr(true);
+  withTransaction((db) =>
+    db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<300)
+      INSERT INTO items(server_id,rating_key,library_key,title,type,year,last_viewed_at,updated_at)
+      SELECT 1,CAST(i AS TEXT),'tv',CASE i WHEN 257 THEN 'Mignon' ELSE 'Other' END,'show',2023,i,1 FROM n`)
+  );
+  const { stageLocalShowTitles } = await import('./showLookup.ts');
+  const playback = new Promise<void>((resolve) =>
+    setTimeout(() => {
+      withTransaction((db) =>
+        execute(db, "UPDATE items SET last_viewed_at=1000 WHERE server_id=1 AND rating_key='1'")
+      );
+      resolve();
+    }, 0)
+  );
+  const ok = await stageLocalShowTitles(
+    1,
+    1,
+    new Set(['tv']),
+    new Set(['["mignon",2023]']),
+    new AbortController().signal,
+  );
+  await playback;
+  assertEquals(ok, true);
+  assertEquals(
+    withTransaction((db) =>
+      rows<{ rating_key: string }>(
+        db,
+        "SELECT rating_key FROM missing_stage_keys WHERE kind='show-title-year'",
+      )
+    ),
+    [{ rating_key: '257' }],
+  );
 });

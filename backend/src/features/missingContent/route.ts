@@ -1,3 +1,4 @@
+import incidents from './incidents.ts';
 import { Hono } from 'hono';
 import { normalizeArrUrl } from '../../integrations/arr/client.ts';
 import { withTransaction } from '../../db/index.ts';
@@ -11,6 +12,7 @@ import {
 
 const router = new Hono<{ Variables: ActiveServerVariables }>();
 router.use('*', withActiveServerId);
+router.route('/incidents', incidents);
 router.get('/', (c) => {
   const serverId = c.get('activeServerId');
   if (serverId === null) {

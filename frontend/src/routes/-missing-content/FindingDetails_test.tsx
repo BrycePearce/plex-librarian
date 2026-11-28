@@ -1,7 +1,7 @@
 import { assertEquals, assertStringIncludes } from "@std/assert";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
-import { FindingDetails } from "./FindingDetails.tsx";
+import { FindingDetails, MoviePrimaryAction } from "./FindingDetails.tsx";
 function finding(): MissingContentResponse["rows"][number] {
   return {
     instanceId: 1,
@@ -36,10 +36,12 @@ function finding(): MissingContentResponse["rows"][number] {
 }
 Deno.test("finding actions, meaningful evidence and filename are visible before technical disclosure", () => {
   const html = renderToStaticMarkup(
-    <FindingDetails row={finding()} dismiss={() => {}} disabled={false} />,
+    <FindingDetails row={finding()} />,
   );
   const visible = html.split("<details")[0];
-  assertStringIncludes(visible, "Open Radarr");
+  assertEquals(html.includes("/api/tools/missing-content/open/"), false);
+  const action = renderToStaticMarkup(<MoviePrimaryAction row={finding()} onHandoff={() => {}} />);
+  assertStringIncludes(action, "Open in Radarr");
   assertStringIncludes(visible, "No matching movie ID found");
   assertStringIncludes(visible, "Example (2014).mkv");
   assertEquals(visible.includes("TMDB"), false);
@@ -61,7 +63,7 @@ Deno.test("metadata comparison exposes conflicting IDs and Plex action; stale ev
     exact: false,
   }];
   const html = renderToStaticMarkup(
-    <FindingDetails row={row} dismiss={() => {}} disabled={false} />,
+    <FindingDetails row={row} />,
   );
   const visible = html.split("<details")[0];
   assertStringIncludes(visible, "Open Plex");
@@ -86,7 +88,7 @@ Deno.test("ambiguous matches cannot push the next step below an unbounded compar
     }),
   );
   const html = renderToStaticMarkup(
-    <FindingDetails row={row} dismiss={() => {}} disabled={false} />,
+    <FindingDetails row={row} />,
   );
   const visible = html.split("<details")[0];
   assertStringIncludes(visible, "Showing 3 of 31 matches");

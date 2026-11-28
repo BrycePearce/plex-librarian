@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Film, Images, Music2, Tv } from "lucide-react";
+import { Download, Film, Images, Music2, Tv } from "lucide-react";
 
 export function MediaArtworkFallback({
   mediaType,
@@ -11,6 +11,8 @@ export function MediaArtworkFallback({
     ? Tv
     : ["music", "artist", "album", "track"].includes(mediaType ?? "")
     ? Music2
+    : mediaType === "download"
+    ? Download
     : Images;
   return (
     <span

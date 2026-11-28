@@ -405,6 +405,35 @@ function mapEpisodeMediaVersions(raw: PlexRawMetadata[]): PlexEpisodeMediaVersio
     });
 }
 
+async function readPlexJson<T>(res: Response, maxBytes?: number): Promise<T> {
+  if (maxBytes === undefined) return await res.json() as T;
+  if (!res.body) throw new Error('Plex inventory response has no body');
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0, text = '';
+  try {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      bytes += next.value.byteLength;
+      if (bytes > maxBytes) throw new Error('Plex inventory page exceeds response budget');
+      text += decoder.decode(next.value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode()) as T;
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+export class PlexSyncReadTimeout extends Error {}
+
+class PlexReadError extends Error {
+  constructor(readonly status: number, path: string) {
+    super(`Plex ${status}: ${path}`);
+  }
+}
+
 export class PlexClient {
   private readonly url: string;
 
@@ -413,6 +442,7 @@ export class PlexClient {
     private readonly token: string,
     private readonly clientId?: string,
     private readonly fetchImpl: typeof fetch = fetch,
+    private readonly syncSignal?: AbortSignal,
   ) {
     this.url = url.replace(/\/$/, '');
   }
@@ -421,72 +451,63 @@ export class PlexClient {
     return this.url;
   }
 
+  forSync(signal: AbortSignal): PlexClient {
+    return new PlexClient(this.url, this.token, this.clientId, this.fetchImpl, signal);
+  }
+
   private async get<T>(
     path: string,
     extraHeaders?: Record<string, string>,
-    signal?: AbortSignal,
-    maxBytes?: number,
+    { signal = this.syncSignal, maxBytes, description = path }: {
+      signal?: AbortSignal;
+      maxBytes?: number;
+      description?: string;
+    } = {},
   ): Promise<T> {
     const url = `${this.url}${path}`;
     const headers = { ...extraHeaders, ...buildPlexHeaders(this.clientId, this.token) };
-
+    const timeoutMs = 30_000;
     let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    let retriedTimeout = false;
+    let delayMs = 0;
+    for (let attempt = 1; attempt <= 3; attempt++) {
       signal?.throwIfAborted();
-      if (attempt > 0) {
-        // Exponential backoff with 50% jitter: ~1s, ~2s
-        const base = 1000 * 2 ** (attempt - 1);
-        await abortableDelay(base + Math.random() * base * 0.5, signal);
-      }
-
-      let res: Response;
+      if (delayMs) await abortableDelay(delayMs, signal);
+      const deadline = AbortSignal.timeout(timeoutMs);
+      let res: Response | undefined;
       try {
         res = await this.fetchImpl(url, {
           headers,
-          signal: signal
-            ? AbortSignal.any([signal, AbortSignal.timeout(30_000)])
-            : AbortSignal.timeout(30_000),
+          signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         });
+        if (res.ok) return await readPlexJson<T>(res, maxBytes);
       } catch (err) {
-        // A caller-provided deadline is authoritative. Retrying after it expires would
-        // leave informational preview requests running after the modal has moved on.
         signal?.throwIfAborted();
-        // Timeouts mean the server is already struggling — don't compound it with retries.
-        if (err instanceof DOMException && err.name === 'TimeoutError') throw err;
-        lastError = err;
-        continue;
-      }
-
-      if (res.ok) {
-        if (maxBytes === undefined) return await res.json() as T;
-        if (!res.body) throw new Error('Plex inventory response has no body');
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        let bytes = 0, text = '';
-        try {
-          while (true) {
-            const next = await reader.read();
-            if (next.done) break;
-            bytes += next.value.byteLength;
-            if (bytes > maxBytes) throw new Error('Plex inventory page exceeds response budget');
-            text += decoder.decode(next.value, { stream: true });
+        if (deadline.aborted || (err instanceof DOMException && err.name === 'TimeoutError')) {
+          if (!this.syncSignal) throw err;
+          const message = `Plex timed out reading ${description} (${
+            timeoutMs / 1000
+          }s deadline, attempt ${attempt})`;
+          if (retriedTimeout || attempt === 3) {
+            throw new PlexSyncReadTimeout(message, { cause: err });
           }
-          return JSON.parse(text + decoder.decode()) as T;
-        } finally {
-          await reader.cancel().catch(() => {});
-          reader.releaseLock();
+          retriedTimeout = true;
+          delayMs = 5000 + Math.random() * 5000;
+          console.warn(`${message}. Retrying in ${Math.round(delayMs / 1000)}s.`);
+          continue;
         }
+        // Preserve parse, response-size and body-stream failures.
+        if (res) throw err;
+        lastError = err;
       }
-      res.body?.cancel();
-
-      if (res.status === 429 || res.status >= 500) {
-        lastError = new Error(`Plex ${res.status}: ${path}`);
-        continue;
+      if (res) {
+        res.body?.cancel();
+        lastError = new PlexReadError(res.status, path);
+        if (res.status !== 429 && res.status < 500) throw lastError;
       }
-      // 4xx (except 429): auth failure, not found, etc. — retrying won't help.
-      throw new Error(`Plex ${res.status}: ${path}`);
+      const base = 1000 * 2 ** (attempt - 1);
+      delayMs = base + Math.random() * base * 0.5;
     }
-
     throw lastError;
   }
 
@@ -526,44 +547,21 @@ export class PlexClient {
     }
   }
 
-  private async exactMetadata(ratingKey: string): Promise<PlexRawMetadata | null> {
-    const path = `/library/metadata/${encodeURIComponent(ratingKey)}?includeGuids=1`;
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      if (attempt > 0) {
-        const base = 1000 * 2 ** (attempt - 1);
-        await abortableDelay(base + Math.random() * base * 0.5);
-      }
-
-      let response: Response;
-      try {
-        response = await this.fetchImpl(`${this.url}${path}`, {
-          headers: buildPlexHeaders(this.clientId, this.token),
-          signal: AbortSignal.timeout(30_000),
-        });
-      } catch (error) {
-        if (error instanceof DOMException && error.name === 'TimeoutError') throw error;
-        lastError = error;
-        continue;
-      }
-      if (response.status === 404) {
-        response.body?.cancel();
-        return null;
-      }
-      if (response.ok) {
-        const data = await response.json() as {
-          MediaContainer: { Metadata?: PlexRawMetadata[] };
-        };
-        return data.MediaContainer.Metadata?.[0] ?? null;
-      }
-      response.body?.cancel();
-      if (response.status === 429 || response.status >= 500) {
-        lastError = new Error(`Plex ${response.status} reading metadata ${ratingKey}`);
-        continue;
-      }
-      throw new Error(`Plex ${response.status} reading metadata ${ratingKey}`);
+  private async exactMetadata(
+    ratingKey: string,
+    description = `metadata for item ${ratingKey}`,
+  ): Promise<PlexRawMetadata | null> {
+    try {
+      const data = await this.get<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
+        `/library/metadata/${encodeURIComponent(ratingKey)}?includeGuids=1`,
+        undefined,
+        { description },
+      );
+      return data.MediaContainer.Metadata?.[0] ?? null;
+    } catch (error) {
+      if (error instanceof PlexReadError && error.status === 404) return null;
+      throw error;
     }
-    throw lastError;
   }
 
   // Plex can retain a deleted Media entry in the bulk library endpoint after the
@@ -574,6 +572,7 @@ export class PlexClient {
     page: PlexRawMetadata[],
     libraryKey: string,
     expectedType: 'movie' | 'episode',
+    libraryTitle: string,
   ): Promise<PlexRawMetadata[]> {
     const reconciled: Array<PlexRawMetadata | null> = [...page];
     const candidates = page.flatMap((item, index) =>
@@ -585,7 +584,12 @@ export class PlexClient {
     for (let start = 0; start < candidates.length; start += FETCH_CONCURRENCY) {
       const batch = candidates.slice(start, start + FETCH_CONCURRENCY);
       const exactItems = await Promise.all(
-        batch.map(({ item }) => this.exactMetadata(item.ratingKey)),
+        batch.map(({ item }) =>
+          this.exactMetadata(
+            item.ratingKey,
+            `${libraryTitle} duplicate ${expectedType} metadata (item ${item.ratingKey})`,
+          )
+        ),
       );
       for (let offset = 0; offset < batch.length; offset++) {
         const { index, item: bulkItem } = batch[offset]!;
@@ -612,6 +616,8 @@ export class PlexClient {
   async libraries(): Promise<PlexLibrary[]> {
     const data = await this.get<{ MediaContainer: { Directory?: PlexLibrary[] } }>(
       '/library/sections',
+      undefined,
+      { description: 'the library list' },
     );
     return data.MediaContainer.Directory ?? [];
   }
@@ -693,6 +699,8 @@ export class PlexClient {
       };
     }>(
       '/accounts',
+      undefined,
+      { description: 'local account information' },
     );
     const { Account: accounts, size } = data.MediaContainer;
     if (!Array.isArray(accounts)) {
@@ -854,7 +862,7 @@ export class PlexClient {
       }>(basePath, {
         'X-Plex-Container-Start': String(start),
         'X-Plex-Container-Size': String(ITEMS_PAGE_SIZE),
-      }, signal);
+      }, { signal });
       const metadata = data.MediaContainer.Metadata ?? [];
       if (
         metadata.some((episode) => (episode.Media ?? []).filter(isFileBackedMedia).length >= 2)
@@ -904,7 +912,7 @@ export class PlexClient {
       const data = await this.get<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
         `/library/metadata/${encodedKey}`,
         undefined,
-        signal,
+        { signal },
       );
       const truncated = appendMediaPaths(
         data.MediaContainer.Metadata ?? [],
@@ -929,7 +937,7 @@ export class PlexClient {
       }>(basePath, {
         'X-Plex-Container-Start': String(start),
         'X-Plex-Container-Size': String(ITEMS_PAGE_SIZE),
-      }, signal);
+      }, { signal });
       const metadata = data.MediaContainer.Metadata ?? [];
       if (
         appendMediaPaths(
@@ -969,7 +977,7 @@ export class PlexClient {
     const data = await this.get<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
       `/library/metadata/${encodeURIComponent(ratingKey)}`,
       undefined,
-      signal,
+      { signal },
     );
     const metadata = data.MediaContainer.Metadata ?? [];
     const allMediaEntriesRepresented = metadata.every((entry) =>
@@ -1059,7 +1067,7 @@ export class PlexClient {
     const data = await this.get<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
       `/library/metadata/${encodeURIComponent(ratingKey)}?includeOptionalElements=Stream`,
       undefined,
-      signal,
+      { signal },
     );
     const result = new Map<number, PlexMediaTechnicalDetails>();
     for (const metadata of data.MediaContainer.Metadata ?? []) {
@@ -1181,8 +1189,9 @@ export class PlexClient {
 
   private async *paginatedMetadata(
     libraryKey: string,
-    typeFilter?: number,
-    includeGuids = false,
+    typeFilter: number | undefined,
+    includeGuids: boolean,
+    description: string,
   ): AsyncGenerator<PlexRawMetadata[]> {
     const params = new URLSearchParams();
     if (typeFilter !== undefined) params.set('type', String(typeFilter));
@@ -1196,8 +1205,7 @@ export class PlexClient {
           'X-Plex-Container-Start': String(start),
           'X-Plex-Container-Size': String(ITEMS_PAGE_SIZE),
         },
-        undefined,
-        8 * 1024 * 1024,
+        { maxBytes: 8 * 1024 * 1024, description: `${description} at offset ${start}` },
       );
 
     const first = await fetchPage(0);
@@ -1238,14 +1246,22 @@ export class PlexClient {
   async *libraryItems(
     libraryKey: string,
     typeFilter?: number,
+    libraryTitle = `library ${libraryKey}`,
   ): AsyncGenerator<
     { items: PlexItem[]; mediaVersions: PlexMediaVersion[]; auditMetadata?: PlexRawMetadata[] }
   > {
     // External provider GUIDs are opt-in on Plex's bulk library endpoint. Request them
     // only for item/show syncs: episode and track streams can contain millions of rows
     // and do not need TMDB/TVDB IDs.
-    for await (const page of this.paginatedMetadata(libraryKey, typeFilter, true)) {
-      const reconciled = await this.reconcileDuplicateCandidates(page, libraryKey, 'movie');
+    for await (
+      const page of this.paginatedMetadata(libraryKey, typeFilter, true, `${libraryTitle} items`)
+    ) {
+      const reconciled = await this.reconcileDuplicateCandidates(
+        page,
+        libraryKey,
+        'movie',
+        libraryTitle,
+      );
       yield {
         items: mapItems(reconciled),
         mediaVersions: mapMediaVersions(reconciled),
@@ -1254,11 +1270,86 @@ export class PlexClient {
     }
   }
 
+  // Only a file-backed episode belonging to this exact, verified show can prove availability.
+  async *trackedShowPages(
+    library: string,
+    rating: string,
+    tvdb: number,
+    budget: number,
+    signal: AbortSignal,
+  ) {
+    type Page = {
+      MediaContainer: {
+        Metadata?: PlexRawMetadata[];
+        size: number;
+        totalSize?: number;
+        offset?: number;
+      };
+    };
+    const root = '/library/metadata/' + encodeURIComponent(rating);
+    const opts = { signal, maxBytes: 8 * 1024 * 1024 };
+    const parent = (await this.get<Page>(root + '?includeGuids=1', undefined, opts)).MediaContainer;
+    const show = parent.Metadata?.[0];
+    if (
+      parent.size !== 1 || parent.Metadata?.length !== 1 || !show || show.type !== 'show' ||
+      show.ratingKey !== rating || String(show.librarySectionID) !== library ||
+      !show.Guid?.some((g) => g.id === 'tvdb://' + tvdb)
+    ) throw Error('Unconfirmed Plex show identity');
+    yield { type: 'show' as const, page: [show] };
+    let total: number | undefined;
+    for (let start = 0;; start += 200) {
+      const data = (await this.get<Page>(
+        root + '/allLeaves?includeGuids=1&X-Plex-Container-Start=' + start +
+          '&X-Plex-Container-Size=200',
+        undefined,
+        opts,
+      )).MediaContainer;
+      const count = data.totalSize;
+      if (
+        count === undefined || !Number.isSafeInteger(count) || count < 0 || count > budget ||
+        total !== undefined && total !== count ||
+        data.offset !== undefined && data.offset !== start
+      ) throw Error('Incomplete Plex show page');
+      total = count;
+      const page = data.Metadata ?? [];
+      if (
+        !Array.isArray(page) || page.length !== data.size ||
+        page.length !== Math.min(200, count - start) ||
+        page.some((e) =>
+          e.type !== 'episode' || e.grandparentRatingKey !== rating ||
+          e.librarySectionID !== undefined && String(e.librarySectionID) !== library
+        )
+      ) {
+        throw Error('Incomplete or unrelated Plex episode page');
+      }
+      yield { type: 'episode' as const, page };
+      if (start + page.length === count) break;
+    }
+  }
+
   async *libraryEpisodes(
     libraryKey: string,
-  ): AsyncGenerator<{ episodes: PlexEpisode[]; episodeMediaVersions: PlexEpisodeMediaVersion[] }> {
-    for await (const page of this.paginatedMetadata(libraryKey, PLEX_TYPE.EPISODE)) {
-      const reconciled = await this.reconcileDuplicateCandidates(page, libraryKey, 'episode');
+    libraryTitle = `library ${libraryKey}`,
+  ): AsyncGenerator<
+    {
+      episodes: PlexEpisode[];
+      episodeMediaVersions: PlexEpisodeMediaVersion[];
+    }
+  > {
+    for await (
+      const page of this.paginatedMetadata(
+        libraryKey,
+        PLEX_TYPE.EPISODE,
+        false,
+        `${libraryTitle} episodes`,
+      )
+    ) {
+      const reconciled = await this.reconcileDuplicateCandidates(
+        page,
+        libraryKey,
+        'episode',
+        libraryTitle,
+      );
       yield {
         episodes: mapEpisodes(reconciled),
         episodeMediaVersions: mapEpisodeMediaVersions(reconciled),
@@ -1266,15 +1357,28 @@ export class PlexClient {
     }
   }
 
-  async *libraryTracks(libraryKey: string): AsyncGenerator<PlexTrack[]> {
-    for await (const page of this.paginatedMetadata(libraryKey, PLEX_TYPE.TRACK)) {
+  async *libraryTracks(
+    libraryKey: string,
+    libraryTitle = `library ${libraryKey}`,
+  ): AsyncGenerator<PlexTrack[]> {
+    for await (
+      const page of this.paginatedMetadata(
+        libraryKey,
+        PLEX_TYPE.TRACK,
+        false,
+        `${libraryTitle} tracks`,
+      )
+    ) {
       yield mapTracks(page);
     }
   }
 
   // Streams all play history for a library section across ALL users.
   // Episodes are returned at episode granularity; use grandparentRatingKey to attribute to show.
-  async *libraryHistory(libraryKey: string): AsyncGenerator<PlexHistoryEntry[]> {
+  async *libraryHistory(
+    libraryKey: string,
+    libraryTitle = `library ${libraryKey}`,
+  ): AsyncGenerator<PlexHistoryEntry[]> {
     type RawHistoryEntry = Omit<PlexHistoryEntry, 'accountID'> & {
       accountID?: number | string | null;
     };
@@ -1288,6 +1392,7 @@ export class PlexClient {
           'X-Plex-Container-Start': String(start),
           'X-Plex-Container-Size': String(size),
         },
+        { description: `${libraryTitle} watch history at offset ${start}` },
       );
 
     const normalizeHistoryPage = (entries: RawHistoryEntry[]): PlexHistoryEntry[] =>

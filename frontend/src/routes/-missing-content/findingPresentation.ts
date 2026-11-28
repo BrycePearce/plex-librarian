@@ -133,7 +133,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       return result(
         "File details unavailable",
         "Radarr’s file details are incomplete",
-        "Radarr reports a file without a valid managed-file identity.",
+        "Radarr's file details are incomplete. Plex availability is unknown.",
         "Radarr reports a file, but its file record could not be validated.",
         "Check the file details in Radarr. If missing, refresh the movie, then sync Librarian.",
       );
@@ -142,7 +142,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       return result(
         "Multiple Plex matches",
         "More than one Plex entry matches",
-        "The evidence does not identify one unambiguous Plex entry.",
+        "Several Plex entries could be this movie.",
         "Several Plex entries match Radarr’s movie IDs or managed path; no single match could be confirmed.",
         "Correct any wrong matches in Plex. Intentional separate entries may need no change.",
       );
@@ -150,7 +150,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       return result(
         "In Radarr’s queue",
         "Radarr has a pending queue entry",
-        "A download or import may change the managed copy.",
+        "Import pending. Radarr's queue may still change this movie.",
         "No Plex match was found. A pending Radarr queue entry may still change the imported copy.",
         "Check Radarr’s queue for progress or errors. Once imported, allow 24 hours before syncing Librarian.",
       );
@@ -166,7 +166,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       return result(
         "Import date unknown",
         "Radarr did not provide an import date",
-        "No Plex match found; the import’s age is unknown.",
+        "No Plex match yet. Radarr has no import date.",
         "Without an import date, Librarian cannot establish whether the 24-hour grace period has passed.",
         "Check the movie’s file and import history in Radarr. If the movie plays in Plex, no movie repair is needed.",
       );
@@ -179,10 +179,10 @@ export function findingPresentation(row: Row): FindingPresentation {
         noIds ? "Movie IDs unavailable" : "No identity match",
         "Couldn’t confirm this movie in Plex",
         noIds
-          ? "Radarr supplied no usable movie IDs for comparison."
+          ? "Movie unverified. Radarr has no usable movie ID."
           : noPaths
-          ? "No Plex movie ID matched Radarr’s. File comparison is unavailable."
-          : "No Plex movie ID matched Radarr’s. File evidence is incomplete.",
+          ? "Movie unverified. File comparison is unavailable."
+          : "Movie unverified. File evidence is incomplete.",
         noIds
           ? "Radarr supplied no usable TMDB or IMDb ID, so this movie’s presence could not be confirmed."
           : noPaths
