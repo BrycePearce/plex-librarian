@@ -203,7 +203,7 @@ access to Librarian's web UI or API.
 ## Support and contributing
 
 [Report a bug or suggest a feature](https://github.com/BrycePearce/plex-librarian/issues).
-For development, use Deno `2.9.7` and run `deno task fmt` and
+For development, use Deno `2.9.8` and run `deno task fmt` and
 `deno task verify` before submitting changes.
 
 AI-assisted contributions are reviewed, tested, and maintained by the project.
