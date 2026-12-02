@@ -99,15 +99,15 @@ export function findingPresentation(row: Row): FindingPresentation {
       );
     case "metadata_conflict":
       return result(
-        "IDs disagree",
-        "Radarr and Plex disagree on the movie",
-        "Plex and Radarr disagree on the movie’s identity.",
+        "Possible wrong movie match",
+        "Plex and Radarr may have matched different movies",
+        "This movie may appear in Plex with the wrong title or poster.",
         `${identity.conflict} ${
           exact
             ? "The managed file path matches."
             : "The exact Radarr-managed copy is also unverified."
         }`,
-        "Correct the match in the service with the wrong movie, then sync Librarian.",
+        "Compare the title and year in Plex and Radarr. If either shows the wrong movie, correct its match there, then sync Librarian.",
       );
     case "metadata_ids_missing":
       return result(

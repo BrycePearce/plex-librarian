@@ -26,7 +26,8 @@ import { SyncDataNotice } from "../../components/SyncDataNotice.tsx";
 import { PageHeader } from "../../components/Workspace.tsx";
 
 import { issuePresentation } from "./issuePresentation.ts";
-import { FindingDetails, MoviePrimaryAction } from "./FindingDetails.tsx";
+import { MovieMatchResolution } from "./MovieMatchResolution.tsx";
+import { FindingDetails, movieManagerHref, MoviePrimaryAction } from "./FindingDetails.tsx";
 import { QueueDecision, QueuePrimaryAction } from "./QueueDecision.tsx";
 import "../missing-content.css";
 import "./incidents.css";
@@ -144,6 +145,17 @@ export function MissingContentView(
     }
   }, [selected, review]);
   const instance = (id: number) => data?.instances.find((i) => i.id === id)?.name || "Manager";
+  const matchFinding =
+    selected?.type === "metadata" && selected.movie.evidence.matches.length === 1 &&
+      selected.movie.evidence.diagnosis?.code !== "metadata_ids_missing" &&
+      !selected.movie.evidence.reason.startsWith("Plex lacks")
+      ? selected
+      : undefined;
+  const managerUrl = matchFinding
+    ? movieManagerHref(matchFinding.movie)
+    : selected?.type === "queue" && !selected.stale
+    ? selected.seriesUrl
+    : undefined;
   const busy = selected ? !!feedback[selected.id]?.pending : false;
   return (
     <div className="workspace-page workspace-tone-coral missing-page">
@@ -419,12 +431,11 @@ export function MissingContentView(
                   </h2>
                   {selected && (
                     <p>
-                      {library(selected.libraryKey)} ·{" "}
-                      {selected.type === "queue" && selected.seriesUrl && !selected.stale
+                      {library(selected.libraryKey)} · {managerUrl
                         ? (
                           <a
                             className="underline underline-offset-2 hover:text-base-content"
-                            href={selected.seriesUrl}
+                            href={managerUrl}
                             target="_blank"
                             rel="noreferrer"
                           >
@@ -446,7 +457,23 @@ export function MissingContentView(
                   <X />
                 </button>
               </header>
-              {selected && (
+              {matchFinding && data?.server && (
+                <MovieMatchResolution
+                  key={matchFinding.id + ":" + matchFinding.movie.evidence.auditedAt}
+                  issue={matchFinding}
+                  server={data.server}
+                  source={source}
+                  busy={busy}
+                  feedback={status(matchFinding.id)}
+                  dismiss={() =>
+                    run(matchFinding.id, "Saving…", async () => {
+                      await source.dismiss(matchFinding);
+                      return matchFinding.title +
+                        (matchFinding.dismissed ? " issue restored." : " issue dismissed.");
+                    })}
+                />
+              )}
+              {selected && !matchFinding && (
                 <>
                   {selected.type === "queue"
                     ? (

@@ -54,9 +54,10 @@ Deno.test("metadata comparison exposes conflicting IDs and Plex action; stale ev
   const row = finding();
   row.type = "metadata";
   row.stale = true;
+  row.posterUrl = "/api/tools/missing-content/poster/1/1/1/2";
   row.evidence.matches = [{
     ratingKey: "7",
-    title: "Example",
+    title: "Plex movie title",
     tmdb: ["12"],
     imdb: ["tt456"],
     paths: [],
@@ -67,8 +68,12 @@ Deno.test("metadata comparison exposes conflicting IDs and Plex action; stale ev
   );
   const visible = html.split("<details")[0];
   assertStringIncludes(visible, "Open Plex");
-  assertStringIncludes(visible, "tt123");
-  assertStringIncludes(visible, "tt456");
+  assertStringIncludes(visible, row.posterUrl);
+  assertStringIncludes(visible, encodeURIComponent("/library/metadata/7/thumb"));
+  assertStringIncludes(visible, "Plex movie title");
+  assertStringIncludes(visible, "https://www.imdb.com/title/tt123/");
+  assertStringIncludes(visible, "https://www.imdb.com/title/tt456/");
+  assertStringIncludes(html.split("<details")[1], "tt456");
   assertStringIncludes(visible, "The TMDB ID matches, but the IMDb IDs differ.");
   assertEquals(visible.includes(">TMDB</th>"), false);
   assertEquals(visible.includes("Example (2014).mkv"), false);

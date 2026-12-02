@@ -1,7 +1,10 @@
-import { ArrowUpRight, ChevronDown, Clock3 } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Clock3, Star } from "lucide-react";
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
+import { PosterThumb } from "../../components/PosterThumb.tsx";
 import { findingPresentation } from "./findingPresentation.ts";
 
+const recommendation =
+  "Both services point to the same file. Plex found one match for the movie IDs Radarr tracks.";
 type Row = MissingContentResponse["rows"][number];
 const timestamp = (value: number | null) =>
   value ? new Date(value * 1000).toLocaleString() : "Unknown";
@@ -18,6 +21,16 @@ function Identity({ tmdb, imdb }: { tmdb: string[]; imdb: string[] }) {
     </dl>
   );
 }
+export const movieManagerHref = (row: Row) =>
+  `/api/tools/missing-content/open/${row.instanceId}/${
+    encodeURIComponent(row.libraryKey)
+  }/${row.movieId}`;
+export type MatchService = "Radarr" | "Plex";
+type MatchControls = {
+  selected?: MatchService;
+  choose?: (service: MatchService) => void;
+  resolution?: boolean;
+};
 function ServiceLink(
   { row, ratingKey, primary = false, onHandoff }: {
     row: Row;
@@ -28,9 +41,7 @@ function ServiceLink(
 ) {
   const service = ratingKey === undefined ? "Radarr" : "Plex";
   const href = ratingKey === undefined
-    ? `/api/tools/missing-content/open/${row.instanceId}/${
-      encodeURIComponent(row.libraryKey)
-    }/${row.movieId}`
+    ? movieManagerHref(row)
     : `/api/tools/missing-content/plex/${encodeURIComponent(ratingKey)}`;
   return (
     <a
@@ -58,7 +69,7 @@ export function MoviePrimaryAction({ row, onHandoff }: { row: Row; onHandoff: ()
   return <ServiceLink row={row} ratingKey={primaryRatingKey(row)} primary onHandoff={onHandoff} />;
 }
 
-function KeyEvidence({ row }: { row: Row }) {
+function KeyEvidence({ row, selected, choose, resolution }: { row: Row } & MatchControls) {
   const { movie, matches } = row.evidence;
   const match = matches.length === 1 ? matches[0] : null;
   if (row.type === "metadata" && match) {
@@ -66,41 +77,82 @@ function KeyEvidence({ row }: { row: Row }) {
       movie[kind] && !match[kind].includes(movie[kind]!)
     );
     return (
-      <div className="missing-key-evidence">
-        <table className="missing-id-table">
-          <caption className="sr-only">Movie identification differences</caption>
-          <thead>
-            <tr>
-              <th scope="col">Movie ID</th>
-              <th scope="col">Radarr</th>
-              <th scope="col">Plex</th>
-            </tr>
-          </thead>
-          <tbody>
-            {differences.map((kind) => (
-              <tr key={kind}>
-                <th scope="row">{kind === "tmdb" ? "TMDB" : "IMDb"}</th>
-                <td>{movie[kind]}</td>
-                <td className="missing-id-conflict">{match[kind].join(", ") || "Not provided"}</td>
-              </tr>
-            ))}
-          </tbody>
-          <tfoot>
-            <tr>
-              <th scope="row">
-                <span className="sr-only">Open service</span>
-              </th>
-              <td>
-                {(row.stale || primaryRatingKey(row)) && <ServiceLink row={row} />}
-              </td>
-              <td>
-                {(row.stale || primaryRatingKey(row) !== match.ratingKey) && (
-                  <ServiceLink row={row} ratingKey={match.ratingKey} />
+      <div className="missing-key-evidence missing-movie-comparison">
+        {(["Radarr", "Plex"] as const).map((service) => {
+          const plex = service === "Plex";
+          return (
+            <section
+              key={service}
+              aria-label={service + " movie match"}
+              className="missing-match-card"
+            >
+              <PosterThumb
+                thumb={plex
+                  ? `/library/metadata/${encodeURIComponent(match.ratingKey)}/thumb`
+                  : null}
+                src={plex ? undefined : row.posterUrl}
+                mediaType="movie"
+                width={144}
+                height={216}
+                className="missing-match-poster"
+              />
+              <div>
+                <div className="missing-match-service">
+                  <span className="missing-evidence-label">{service}</span>
+                  {!plex && choose && (
+                    <span className="tooltip tooltip-bottom" data-tip={recommendation}>
+                      <button
+                        type="button"
+                        className="missing-recommendation"
+                        aria-label={"Recommended match. " + recommendation}
+                      >
+                        <Star aria-hidden="true" />
+                      </button>
+                    </span>
+                  )}
+                </div>
+                <h4>{plex ? match.title : movie.title}</h4>
+                {!plex && movie.year && <small>{movie.year}</small>}
+                <div className="missing-match-links">
+                  {differences.flatMap((kind) => {
+                    const ids = plex ? match[kind] : [movie[kind]!];
+                    return ids.filter((id) =>
+                      kind === "imdb" ? /^tt\d+$/.test(id) : /^\d+$/.test(id)
+                    ).map((id) => (
+                      <a
+                        key={kind + id}
+                        className="missing-evidence-action"
+                        target="_blank"
+                        rel="noreferrer"
+                        href={kind === "imdb"
+                          ? `https://www.imdb.com/title/${id}/`
+                          : `https://www.themoviedb.org/movie/${id}`}
+                      >
+                        {kind === "imdb" ? "IMDb" : "TMDB"} listing{ids.length > 1 && ` (${id})`}
+                        <ArrowUpRight />
+                      </a>
+                    ));
+                  })}
+                  {((resolution && plex) || (!resolution && (row.stale ||
+                    (plex
+                      ? primaryRatingKey(row) !== match.ratingKey
+                      : !!primaryRatingKey(row))))) &&
+                    <ServiceLink row={row} ratingKey={plex ? match.ratingKey : undefined} />}
+                </div>
+                {choose && (
+                  <label className="missing-match-choice">
+                    <input
+                      type="radio"
+                      name="desired-match"
+                      checked={selected === service}
+                      onChange={() => choose(service)}
+                    />Use {service} match
+                  </label>
                 )}
-              </td>
-            </tr>
-          </tfoot>
-        </table>
+              </div>
+            </section>
+          );
+        })}
       </div>
     );
   }
@@ -169,7 +221,7 @@ function KeyEvidence({ row }: { row: Row }) {
     </dl>
   );
 }
-export function FindingDetails({ row }: { row: Row }) {
+export function FindingDetails({ row, ...controls }: { row: Row } & MatchControls) {
   const view = findingPresentation(row);
   const { movie, matches } = row.evidence;
   return (
@@ -179,17 +231,19 @@ export function FindingDetails({ row }: { row: Row }) {
           <Clock3 />Saved evidence from an earlier audit. Sync Librarian before acting on it.
         </p>
       )}
-      <div className="missing-next-step">
-        <h3>Next step</h3>
-        <p>{view.nextStep}</p>
-      </div>
+      {!controls.resolution && (
+        <div className="missing-next-step">
+          <h3>Next step</h3>
+          <p>{view.nextStep}</p>
+        </div>
+      )}
       <div className="missing-evidence-intro">
         <div>
           <h3 className="missing-problem-title">{view.headline}</h3>
-          <p>{view.explanation}</p>
+          <p>{controls.resolution ? view.summary : view.explanation}</p>
         </div>
       </div>
-      <KeyEvidence row={row} />
+      <KeyEvidence row={row} {...controls} />
       <div className="missing-detail-footer">
         <details className="missing-technical">
           <summary>
@@ -199,6 +253,7 @@ export function FindingDetails({ row }: { row: Row }) {
             <section>
               <h3>Catalog check</h3>
               <p>{row.evidence.reason}</p>
+              {controls.resolution && <p>{view.explanation}</p>}
               <dl>
                 <div>
                   <dt>First seen</dt>

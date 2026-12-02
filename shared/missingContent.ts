@@ -89,3 +89,6 @@ export interface MissingContentResponse {
   instances: Array<{ id: number; name: string }>;
   libraries: Array<{ key: string; title: string }>;
 }
+export type MovieMatchReview =
+  | { status: 'ready'; fingerprint: string }
+  | { status: 'manual' | 'matched' | 'pending'; message: string };

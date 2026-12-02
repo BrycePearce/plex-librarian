@@ -122,9 +122,10 @@ Deno.test("metadata mismatch distinguishes identity-only and trusted-path eviden
     paths: [],
     exact: false,
   }];
+  assertEquals(findingPresentation(row).label, "Possible wrong movie match");
   assertEquals(
     findingPresentation(row).summary,
-    "Plex and Radarr disagree on the movie’s identity.",
+    "This movie may appear in Plex with the wrong title or poster.",
   );
   assertStringIncludes(
     findingPresentation(row).explanation,

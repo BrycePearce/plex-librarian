@@ -733,6 +733,49 @@ export class PlexClient {
     return mapActiveSessions(data.MediaContainer.Metadata ?? []);
   }
 
+  async movieMatchRecord(key: string) {
+    const result = await this.getBounded<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
+      `/library/metadata/${encodeURIComponent(key)}?includeGuids=1`,
+      1024 * 1024,
+      'movie match record',
+    );
+    const items = result.MediaContainer.Metadata;
+    return items?.length === 1 && items[0].type === 'movie' && items[0].ratingKey === key
+      ? items[0]
+      : null;
+  }
+
+  async movieMatchCandidates(imdb: string, title: string, year: number) {
+    const params = new URLSearchParams({
+      type: '1',
+      guid: 'imdb://' + imdb,
+      title,
+      year: String(year),
+      includeFullMetadata: '1',
+    });
+    const result = await this.getBounded<{ MediaContainer: { Metadata?: PlexRawMetadata[] } }>(
+      '/library/matches?' + params,
+      1024 * 1024,
+      'movie match candidates',
+    );
+    return result.MediaContainer.Metadata ?? [];
+  }
+
+  async applyMovieMatch(key: string, guid: string, title: string, year: number) {
+    const params = new URLSearchParams({ guid, name: title, year: String(year) });
+    const response = await this.fetchImpl(
+      `${this.url}/library/metadata/${encodeURIComponent(key)}/match?${params}`,
+      {
+        method: 'PUT',
+        redirect: 'error',
+        headers: buildPlexHeaders(this.clientId, this.token),
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    await response.body?.cancel();
+    if (!response.ok) throw new Error('Plex did not confirm the match request');
+  }
+
   async metadataIdentity(ratingKey: string): Promise<PlexMetadataIdentity | null> {
     const item = await this.exactMetadata(ratingKey);
     if (!item) return null;

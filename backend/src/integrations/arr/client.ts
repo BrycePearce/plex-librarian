@@ -626,6 +626,15 @@ export class ArrClient {
     };
   }
 
+  radarrMatchRecord(movieId: number) {
+    return this.boundedRequest<Record<string, unknown>>(
+      `/movie/${movieId}`,
+      1024 * 1024,
+      'movie match record',
+      { redirect: 'error' },
+    );
+  }
+
   async sonarrSeriesIdentity(id: number) {
     const series = await this.boundedRequest<Record<string, unknown>>(
       `/series/${id}`,

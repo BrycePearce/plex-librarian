@@ -12,6 +12,18 @@ const post = (path: string, data: unknown) => ({
   init: { method: "POST", body: JSON.stringify(data) },
 });
 const source: IssueSource = {
+  movieMatch: (server, issue, fingerprint) =>
+    apiFetch("/tools/missing-content/movie-match/" + (fingerprint ? "apply" : "review"), {
+      method: "POST",
+      body: JSON.stringify({
+        server,
+        instance: issue.instanceId,
+        library: issue.libraryKey,
+        movie: issue.movie.movieId,
+        auditedAt: issue.movie.evidence.auditedAt,
+        fingerprint,
+      }),
+    }),
   list: (f, signal) =>
     apiFetch<IssuePage>(
       base + "?" +

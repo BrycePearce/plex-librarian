@@ -154,3 +154,138 @@ Deno.test('a growing pack cannot reuse earlier episode verification or a single-
     'Warning cleared. Plex availability has not been verified for this download.',
   );
 });
+
+Deno.test('explicit Plex repair rechecks file and candidate, rejects an old preview, and verifies the result', async () => {
+  setup();
+  const { clearPlexClientCache } = await import('../../integrations/plex/index.ts');
+  const movie = {
+    id: 7,
+    title: 'Right Movie',
+    year: 2023,
+    tmdb: '123',
+    imdb: 'tt123',
+    path: '/arr/movie.mkv',
+    fileId: 9,
+  };
+  const match = {
+    ratingKey: '22',
+    title: 'Wrong Movie',
+    tmdb: ['123'],
+    imdb: ['tt456'],
+    exact: false,
+  };
+  withTransaction((db) => {
+    db.exec(
+      `INSERT INTO arr_path_mappings(arr_instance_id,kind,arr_path,local_path) VALUES(1,'library','/arr','/store');
+      INSERT INTO plex_path_mappings(server_id,library_key,plex_path,local_path,validation_plex_path,validation_local_path,validation_size,validated_at,created_at,updated_at) VALUES(1,'hd','/plex','/store','/plex/a','/store/a',1,1,1,1)`,
+    );
+    execute(
+      db,
+      "INSERT INTO missing_audit_scopes(server_id,instance_id,library_key,sync_id,fingerprint,attempted_at,status) VALUES(1,1,'hd',12,?,1,'complete')",
+      configuration(db, 1).fingerprint,
+    );
+    execute(
+      db,
+      "INSERT INTO missing_findings(server_id,instance_id,library_key,movie_id,type,title,evidence,first_seen,last_seen) VALUES(1,1,'hd',7,'metadata','Right Movie',?,1,1)",
+      JSON.stringify({ movie, matches: [match], auditedAt: 1 }),
+    );
+  });
+  const original = globalThis.fetch;
+  let writes = 0,
+    path = '/plex/movie.mkv',
+    applied = false,
+    candidateCount = 1,
+    radarrImdb = movie.imdb;
+  const candidate = {
+    type: 'movie',
+    year: 2023,
+    title: movie.title,
+    guid: 'plex://movie/right',
+    Guid: [{ id: 'imdb://tt123' }, { id: 'tmdb://123' }],
+  };
+  globalThis.fetch = (request, init) => {
+    const url = new URL(String(request));
+    const json = (value: unknown) => Promise.resolve(Response.json(value));
+    if (url.pathname === '/api/v3/movie/7') {
+      return json({
+        ...movie,
+        hasFile: true,
+        imdbId: radarrImdb,
+        tmdbId: 123,
+        movieFileId: 9,
+        movieFile: { id: 9, movieId: 7, path: movie.path },
+      });
+    }
+    if (url.pathname === '/identity') {
+      return json({ MediaContainer: { machineIdentifier: 'active' } });
+    }
+    if (url.pathname === '/library/matches') {
+      return json({
+        MediaContainer: { Metadata: Array.from({ length: candidateCount }, () => candidate) },
+      });
+    }
+    if (url.pathname === '/library/metadata/22/match' && init?.method === 'PUT') {
+      assertEquals(url.searchParams.get('guid'), candidate.guid);
+      writes++;
+      applied = true;
+      return json({});
+    }
+    if (url.pathname === '/library/metadata/22') {
+      return json({
+        MediaContainer: {
+          Metadata: [{
+            ...candidate,
+            ...(applied ? {} : {
+              title: match.title,
+              guid: 'plex://movie/wrong',
+              Guid: [{ id: 'imdb://tt456' }, { id: 'tmdb://123' }],
+            }),
+            librarySectionID: 'hd',
+            ratingKey: '22',
+            Media: [{ Part: [{ file: path }] }],
+          }],
+        },
+      });
+    }
+    throw Error('Unexpected mock request ' + url.pathname);
+  };
+  clearPlexClientCache();
+  try {
+    const call = async (operation: string, fingerprint?: string) =>
+      (await router.request('/movie-match/' + operation, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          server: 1,
+          library: 'hd',
+          instance: 1,
+          movie: 7,
+          auditedAt: 1,
+          fingerprint,
+        }),
+      })).json();
+    const plan = await call('review');
+    assertEquals(plan.status, 'ready');
+    assertEquals(writes, 0);
+    candidateCount = 0;
+    assertEquals((await call('review')).status, 'manual');
+    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
+    candidateCount = 2;
+    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
+    candidateCount = 1;
+    radarrImdb = '';
+    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
+    radarrImdb = movie.imdb;
+    path = '/plex/other.mkv';
+    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
+    path = '/plex/movie.mkv';
+    assertEquals((await call('apply', 'old')).status, 'manual');
+    assertEquals(writes, 0);
+    assertEquals((await call('apply', plan.fingerprint)).status, 'matched');
+    assertEquals((await call('apply', plan.fingerprint)).status, 'matched');
+    assertEquals(writes, 1);
+  } finally {
+    globalThis.fetch = original;
+    clearPlexClientCache();
+  }
+});
