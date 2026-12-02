@@ -1,4 +1,4 @@
-# Preserve this project name and database volume when upgrading an existing stack.
+# The project and volume names determine where Compose stores Librarian's database.
 name: plex-librarian
 services:
   librarian:

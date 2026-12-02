@@ -55,24 +55,7 @@ Choose **Sign in with Plex**, select your server, and let the first sync finish.
 
 ### Docker Compose
 
-Save this as `compose.yml`:
-
-```yaml
-services:
-  plex-librarian:
-    image: edon231/plex-librarian:latest
-    container_name: plex-librarian
-    ports:
-      - "8288:8080"
-    volumes:
-      - plex-librarian-data:/data
-    restart: unless-stopped
-
-volumes:
-  plex-librarian-data:
-```
-
-Start it:
+Download [compose.yaml](compose.yaml) and start Plex Librarian from the same directory:
 
 ```bash
 docker compose up -d
@@ -90,6 +73,28 @@ version tag to pin a release, or `edge` for builds from `main`.
 Keep `/data` persistent; it holds the database and settings. You can replace the
 named volume with a bind mount such as `/path/to/appdata:/data`. Ordinary cleanup
 uses service APIs and needs no media mounts or Docker socket.
+
+**Updating an existing Compose install.** Run `docker compose pull` and
+`docker compose up -d` with your existing stack file and project name. If you
+used the older README example, keep its `plex-librarian-data:/data` mount.
+Compose scopes named volumes by project, so changing either name can start
+Librarian with an empty database. If you used the release file from the former
+`deploy/` directory, the root file preserves its service, project and volume
+names. Carry over any local overrides and check relative bind paths if you move
+the file to a new directory.
+
+<details>
+<summary>Retiring the old discovery helper</summary>
+
+1. Back up Librarian's database and configuration in `/data`.
+2. Stop the `plex-librarian-discovery` container. Disable its autostart in
+   Unraid or remove its service from your Compose file.
+3. Remove the old `/discovery` mount from Librarian and apply the update.
+   Keep the existing `/data` and download-folder mounts.
+4. Verify your libraries and operation history, then check **Settings → Media
+   connections** before removing the stopped helper container.
+
+</details>
 
 ## Integrations
 
@@ -111,14 +116,16 @@ Sonarr/Radarr and qBittorrent cleanup start unchecked. Review the preview and
 choose which services should delete content before confirming. Track results and
 any steps needing attention on the Activity page.
 
-Upgrading from the retired host-discovery helper? Follow the
-[upgrade guide](deploy/discovery/README.md) to retire the separate helper.
-
 ### Sonarr/Radarr download source cleanup
 
 Librarian uses Sonarr/Radarr import history to find the original downloaded files
 associated with the media being removed, including copies or hardlinks still in
 the download folder. It verifies ownership and file identity before cleanup.
+On the operation page, expand a folder and outcome to see its filenames. **Already
+absent** means Librarian verified the exact path was missing on the same downloads
+mount and root directory recorded during review. This counts as a successful
+file outcome and does not add reclaimed bytes. An unavailable mount, a failed
+lookup, or older evidence that cannot establish absence can still require review.
 To enable this optional cleanup, mount the
 **same host download folder that Sonarr/Radarr uses** into Plex Librarian with
 read/write access. This is optional; ordinary service API cleanup does not need
@@ -128,17 +135,9 @@ this mount. Keep the existing `/data` app-data mount unchanged.
 folder** to your host folder (for example, `/mnt/user/downloads/complete`), use
 `/cleanup-downloads` as the container path with **Read/Write** access, and Apply.
 
-**Docker Compose:** add this entry under Librarian's existing `volumes:` list,
-replacing `source` with your host's completed-downloads folder:
-
-```yaml
-- type: bind
-  source: /mnt/user/downloads/complete
-  target: /cleanup-downloads
-  read_only: false
-  bind:
-    create_host_path: false
-```
+**Docker Compose:** enable the commented `/cleanup-downloads` bind mount in
+[compose.yaml](compose.yaml), or copy that mount into your existing stack file.
+Set its `source` to the existing completed-downloads folder on the Docker host.
 
 Run `docker compose up -d` again. Then open **Settings → Media connections →
 Download cleanup**, finish setup, and enable cleanup after the access check.

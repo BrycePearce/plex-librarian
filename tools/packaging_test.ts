@@ -1,6 +1,8 @@
 import { deepStrictEqual as equal, ok } from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
+const releaseCompose = new URL('../compose.yaml', import.meta.url);
+
 Deno.test('Unraid preserves app data, offers optional download access and has no privileged transport', async () => {
   const app = await Deno.readTextFile(new URL('../plex-librarian.xml', import.meta.url));
   equal(/<ExtraParams>([^<]*)<\/ExtraParams>/.exec(app)?.[1], '--init');
@@ -21,7 +23,7 @@ Deno.test('Unraid preserves app data, offers optional download access and has no
 });
 
 Deno.test('release configuration preserves the existing database identity without the helper', async () => {
-  const source = await Deno.readTextFile(new URL('../deploy/compose.yaml', import.meta.url));
+  const source = await Deno.readTextFile(releaseCompose);
   ok(source.includes('name: plex-librarian'));
   ok(source.includes('"database:/data"'));
   ok(!source.includes('discovery') && !source.includes('docker.sock'));
@@ -48,7 +50,7 @@ Deno.test({
       args: [
         'compose',
         '-f',
-        fileURLToPath(new URL('../deploy/compose.yaml', import.meta.url)),
+        fileURLToPath(releaseCompose),
         'config',
         '--format',
         'json',
