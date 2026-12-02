@@ -14,6 +14,7 @@ export interface MovieEvidence {
   imdb: string | null;
   fileId: number | null;
   path: string | null;
+  sizeBytes?: number;
   importedAt: number | null;
 }
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
@@ -36,9 +37,16 @@ export function movieEvidence(raw: Record<string, unknown>): MovieEvidence | nul
     tmdb: positive(raw.tmdbId) ? String(raw.tmdbId) : null,
     imdb: typeof raw.imdbId === 'string' && /^tt\d+$/.test(raw.imdbId) ? raw.imdbId : null,
     fileId,
+    ...(fileId && positive(f?.size) ? { sizeBytes: f.size } : {}),
     path: fileId && typeof f?.path === 'string' ? f.path : null,
     importedAt: Number.isFinite(date) && date > 0 ? Math.floor(date) : null,
   };
+}
+// A lookup hint only. A name and byte count cannot authorize a metadata write.
+export function fileHint(path: string | null | undefined, bytes: number | undefined) {
+  if (!positive(bytes) || !path) return null;
+  const name = path.split(/[\\/]/).pop();
+  return name && name.length <= 512 ? JSON.stringify([bytes, name]) : null;
 }
 export interface PathMap {
   source: string;

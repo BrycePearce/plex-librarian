@@ -42,7 +42,7 @@ export function MovieMatchResolution({ issue, server, source, busy, feedback, di
     ? "Checking both services for this movie file…"
     : ready
     ? selected === "Radarr"
-      ? "Update the title and artwork in Plex using Radarr’s match."
+      ? `Plex will use the title, poster, and description for “${issue.movie.evidence.movie.title}” from its own catalog.`
       : "Plex already shows your choice. Open Radarr to check which movie it has assigned to the file."
     : result && result.status !== "ready"
     ? result.message
@@ -74,7 +74,7 @@ export function MovieMatchResolution({ issue, server, source, busy, feedback, di
             disabled={waiting}
             onClick={() => apply.mutate(result.fingerprint)}
           >
-            Update Plex match
+            Match Plex to Radarr
           </button>
         )}
         {manual && (

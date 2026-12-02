@@ -79,7 +79,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       ? "Managed path matched"
       : matches.length
       ? `${matches.length === 1 ? "Movie identity matched" : `${matches.length} possible matches`}`
-      : "No identity match found",
+      : "Plex entry unknown",
   };
   const result = (
     label: string,
@@ -88,6 +88,25 @@ export function findingPresentation(row: Row): FindingPresentation {
     explanation: string,
     nextStep: string,
   ): FindingPresentation => ({ ...base, label, headline, summary, explanation, nextStep });
+  const possible = row.evidence.possiblePlexMovie;
+  if (possible) {
+    const provider = possible.conflictingId === "tmdb" ? "TMDB" : "IMDb";
+    return result(
+      possible.conflictingId ? "Possible movie mismatch" : "Movie identity unverified",
+      possible.conflictingId
+        ? "Plex may have given this file the wrong title"
+        : "Is this the movie you chose?",
+      possible.conflictingId
+        ? `Viewers may find “${movie.title}” under the wrong listing.`
+        : "The filename and size match. The movie’s identity is still unclear.",
+      possible.conflictingId
+        ? `The filename and size match Radarr’s copy, but the two services identify different films on ${provider}.`
+        : "This Plex entry has the same filename and size as Radarr’s copy. That alone can’t tell us which film plays.",
+      possible.multipleVersions
+        ? "Play the matching version in Plex. If different movies share this listing, split them apart before using Fix Match."
+        : `Play the file in Plex. If it’s ${movie.title} with the wrong poster or description, use Fix Match in Plex. If the wrong film plays, check the imported file in Radarr.`,
+    );
+  }
   switch (diagnosisCode(row)) {
     case "missing_from_plex":
       return result(
@@ -99,7 +118,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       );
     case "metadata_conflict":
       return result(
-        "Possible wrong movie match",
+        "Possible movie mismatch",
         "Plex and Radarr may have matched different movies",
         "This movie may appear in Plex with the wrong title or poster.",
         `${identity.conflict} ${
@@ -176,12 +195,12 @@ export function findingPresentation(row: Row): FindingPresentation {
       const noPaths = limitations.includes("path_comparison_unavailable") || !comparablePath;
       const incompletePaths = limitations.includes("plex_paths_incomplete");
       return result(
-        noIds ? "Movie IDs unavailable" : "No identity match",
+        noIds ? "Movie IDs unavailable" : "Plex entry unknown",
         "Couldn’t confirm this movie in Plex",
         noIds
           ? "Movie unverified. Radarr has no usable movie ID."
           : noPaths
-          ? "Movie unverified. File comparison is unavailable."
+          ? "Librarian couldn’t link the Radarr file to a Plex listing."
           : "Movie unverified. File evidence is incomplete.",
         noIds
           ? "Radarr supplied no usable TMDB or IMDb ID, so this movie’s presence could not be confirmed."

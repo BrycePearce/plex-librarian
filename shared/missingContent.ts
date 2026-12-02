@@ -25,6 +25,14 @@ export const missingFindingLabels = {
   version: 'Expected managed version not verified',
   unable: 'Unable to verify',
 } as const;
+export interface PossiblePlexMovie {
+  conflictingId?: 'tmdb' | 'imdb';
+  ratingKey: string;
+  title: string;
+  year?: number;
+  director?: string;
+  multipleVersions?: boolean;
+}
 export interface MissingContentResponse {
   rows: Array<{
     instanceId: number;
@@ -42,6 +50,7 @@ export interface MissingContentResponse {
       /** Older saved audits predate structured diagnoses. */
       diagnosis?: MissingDiagnosis;
       auditedAt: number;
+      possiblePlexMovie?: PossiblePlexMovie;
       comparablePath: string | null;
       pending: boolean;
       movie: {

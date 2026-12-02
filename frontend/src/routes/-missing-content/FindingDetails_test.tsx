@@ -42,7 +42,7 @@ Deno.test("finding actions, meaningful evidence and filename are visible before 
   assertEquals(html.includes("/api/tools/missing-content/open/"), false);
   const action = renderToStaticMarkup(<MoviePrimaryAction row={finding()} onHandoff={() => {}} />);
   assertStringIncludes(action, "Open in Radarr");
-  assertStringIncludes(visible, "No matching movie ID found");
+  assertStringIncludes(visible, "Librarian couldn’t identify the Plex entry");
   assertStringIncludes(visible, "Example (2014).mkv");
   assertEquals(visible.includes("TMDB"), false);
   assertStringIncludes(html, "TMDB");

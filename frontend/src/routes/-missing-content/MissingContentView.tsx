@@ -151,7 +151,9 @@ export function MissingContentView(
       !selected.movie.evidence.reason.startsWith("Plex lacks")
       ? selected
       : undefined;
-  const managerUrl = matchFinding
+  const managerUrl = selected && "movie" in selected && selected.movie.evidence.possiblePlexMovie
+    ? movieManagerHref(selected.movie)
+    : matchFinding
     ? movieManagerHref(matchFinding.movie)
     : selected?.type === "queue" && !selected.stale
     ? selected.seriesUrl
@@ -586,7 +588,10 @@ function FindingRow(
   },
 ) {
   const movie = "movie" in row ? row.movie : null;
-  const impact = issuePresentation(row, library).summary;
+  const finding = movie
+    ? findingPresentation(movie).label
+    : issuePresentation(row, library).summary.replace(/\.$/, "");
+  const tone = movie?.evidence.possiblePlexMovie?.conflictingId ? "metadata" : row.type;
   return (
     <div className={`missing-row is-${row.type}`}>
       <button type="button" className="missing-row-summary" aria-haspopup="dialog" onClick={onOpen}>
@@ -619,11 +624,10 @@ function FindingRow(
           </div>
         </div>
         <div className="missing-finding">
-          <span className={`missing-kind is-${row.type}`}>
+          <span className={`missing-kind is-${tone}`}>
             <span />
-            {movie ? findingPresentation(movie).label : impact.replace(/\.$/, "")}
+            {finding}
           </span>
-          {movie && <small>{impact}</small>}
         </div>
         <time
           className="missing-checked"

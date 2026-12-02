@@ -848,3 +848,29 @@ Deno.test('playback during an ownerless title check cannot skip a show at a page
     [{ rating_key: '257' }],
   );
 });
+
+Deno.test('unique filename and exact bytes suggest a Plex listing without upgrading identity confidence', async () => {
+  reset();
+  withTransaction((db) => db.exec('DELETE FROM plex_path_mappings'));
+  const raw = movie(1);
+  Object.assign(raw.movieFile, { size: 12345 });
+  const candidate = item(99);
+  candidate.Media = [{ Part: [{ file: '/plex/1.mkv', size: 12345 }] }];
+  await audit({ movies: [raw], hd: [candidate] });
+  const read = async () => (await page('?library=hd')).rows[0];
+  const first = await read();
+  assertEquals(first.type, 'unable');
+  assertEquals(first.evidence.matches, []);
+  assertEquals(first.evidence.possiblePlexMovie?.ratingKey, '99');
+  assertEquals(first.evidence.possiblePlexMovie?.conflictingId, 'tmdb');
+  assertEquals((await issues('?library=hd')).total, 1);
+  await audit({ movies: [raw], hd: [{ ...candidate, Guid: [] }] });
+  assertEquals((await read()).evidence.possiblePlexMovie?.conflictingId, undefined);
+  assertEquals((await issues('?library=hd')).total, 0);
+  assertEquals((await issues('?library=hd&type=unable')).total, 1);
+  await audit({ movies: [raw], hd: [candidate, { ...candidate, ratingKey: '100' }] });
+  assertEquals((await read()).evidence.possiblePlexMovie, undefined);
+  candidate.Media[0].Part![0].size = 12346;
+  await audit({ movies: [raw], hd: [candidate] });
+  assertEquals((await read()).evidence.possiblePlexMovie, undefined);
+});

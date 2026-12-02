@@ -38,10 +38,23 @@ function finding(): Row {
 
 Deno.test("legacy unmatched identity stays inconclusive without inventing a cause", () => {
   const presentation = findingPresentation(finding());
-  assertEquals(presentation.label, "No identity match");
+  assertEquals(presentation.label, "Plex entry unknown");
   assertStringIncludes(presentation.explanation, "not a confirmed missing movie");
-  assertStringIncludes(presentation.summary, "File comparison is unavailable");
+  assertStringIncludes(presentation.summary, "couldn’t link");
   assertEquals(/waiting for plex|scan failed|out of sync/i.test(presentation.explanation), false);
+});
+
+Deno.test("alternate titles and multiple versions alone do not imply a wrong Plex match", () => {
+  const row = finding();
+  row.evidence.possiblePlexMovie = {
+    ratingKey: "7",
+    title: "Another title",
+    multipleVersions: true,
+  };
+  assertEquals(findingPresentation(row).label, "Movie identity unverified");
+  row.evidence.possiblePlexMovie.conflictingId = "imdb";
+  assertEquals(findingPresentation(row).label, "Possible movie mismatch");
+  assertStringIncludes(findingPresentation(row).explanation, "IMDb");
 });
 
 Deno.test("legacy diagnoses preserve file and ambiguity precedence over pending import", () => {
@@ -122,7 +135,7 @@ Deno.test("metadata mismatch distinguishes identity-only and trusted-path eviden
     paths: [],
     exact: false,
   }];
-  assertEquals(findingPresentation(row).label, "Possible wrong movie match");
+  assertEquals(findingPresentation(row).label, "Possible movie mismatch");
   assertEquals(
     findingPresentation(row).summary,
     "This movie may appear in Plex with the wrong title or poster.",

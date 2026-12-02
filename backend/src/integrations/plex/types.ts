@@ -59,6 +59,7 @@ export interface PlexRawMetadata {
   viewCount?: number;
   duration?: number;
   year?: number;
+  Director?: Array<{ tag?: string }>;
   Guid?: Array<{ id?: string }>;
   guid?: string;
   // Episode-level parent references — only present on type=4 responses.

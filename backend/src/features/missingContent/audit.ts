@@ -14,6 +14,7 @@ import { withTransaction } from '../../db/index.ts';
 import type { PlexClient, PlexRawMetadata } from '../../integrations/plex/index.ts';
 import {
   classify,
+  fileHint,
   type MatchEvidence,
   type MovieEvidence,
   providerIds,
@@ -135,12 +136,15 @@ export async function withMissingAudit<T>(
             const paths = parts.flatMap((p) => typeof p.file === 'string' ? [p.file] : []);
             const roots = config.plexRoots.filter((r) => r.library_key === key);
             const translated = paths.map((p) => trustedPath(p, roots));
-            const evidence: MatchEvidence = {
+            const evidence = {
               ratingKey: item.ratingKey,
               title: item.title,
               ...ids,
               paths: paths.slice(0, 30),
               exact: false,
+              year: item.year,
+              director: item.Director?.[0]?.tag?.slice(0, 200),
+              multipleVersions: (item.Media?.length ?? 0) > 1 || undefined,
             };
             const completePaths = paths.length > 0 && paths.length === parts.length &&
               translated.every(Boolean);
@@ -156,6 +160,14 @@ export async function withMissingAudit<T>(
             for (
               const [kind, values] of Object.entries({
                 ...ids,
+                fileHint: parts.flatMap((part) => {
+                  if (
+                    part.exists === false || part.exists === 0 || part.accessible === false ||
+                    part.accessible === 0
+                  ) return [];
+                  const hint = fileHint(part.file, part.size);
+                  return hint ? [hint] : [];
+                }),
                 path: translated.filter((p): p is string => p !== null),
               })
             ) {
@@ -470,6 +482,37 @@ export async function withMissingAudit<T>(
                   const comparable = !!path;
                   const finding = classify(movie, matches, comparable, allPaths, pending, now);
                   if (finding) {
+                    const hint = finding.diagnosis.code === 'evidence_incomplete' && !matches.length
+                      ? fileHint(movie.path, movie.sizeBytes)
+                      : null;
+                    const candidates = hint
+                      ? rows<{ evidence: string }>(
+                        db,
+                        "SELECT p.evidence FROM missing_stage_keys k JOIN missing_stage_plex p USING(sync_id,library_key,rating_key) WHERE k.sync_id=? AND k.library_key=? AND k.kind='fileHint' AND k.value=? LIMIT 2",
+                        syncId,
+                        scope.library_key,
+                        hint,
+                      )
+                      : [];
+                    let possiblePlexMovie;
+                    if (candidates.length === 1) {
+                      const candidate = JSON.parse(
+                        candidates[0].evidence,
+                      );
+                      const { ratingKey, title, year, director, multipleVersions } = candidate;
+                      const conflictingId = (['tmdb', 'imdb'] as const).find((kind) =>
+                        movie[kind] && candidate[kind].length === 1 &&
+                        candidate[kind][0] !== movie[kind]
+                      );
+                      possiblePlexMovie = {
+                        ratingKey,
+                        title,
+                        year,
+                        director,
+                        multipleVersions,
+                        conflictingId,
+                      };
+                    }
                     execute(
                       db,
                       'INSERT INTO missing_stage_findings VALUES(?,?,?,?,?,?,?)',
@@ -482,6 +525,7 @@ export async function withMissingAudit<T>(
                       JSON.stringify({
                         movie,
                         matches: matches.slice(0, 30),
+                        possiblePlexMovie,
                         reason: finding.reason,
                         diagnosis: finding.diagnosis,
                         comparablePath: path,

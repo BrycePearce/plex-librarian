@@ -58,6 +58,7 @@ function ServiceLink(
   );
 }
 function primaryRatingKey(row: Row) {
+  if (row.evidence.possiblePlexMovie) return row.evidence.possiblePlexMovie.ratingKey;
   const matches = row.evidence.matches;
   return (row.type === "version" || row.evidence.diagnosis?.code === "metadata_ids_missing") &&
       matches.length === 1
@@ -72,6 +73,57 @@ export function MoviePrimaryAction({ row, onHandoff }: { row: Row; onHandoff: ()
 function KeyEvidence({ row, selected, choose, resolution }: { row: Row } & MatchControls) {
   const { movie, matches } = row.evidence;
   const match = matches.length === 1 ? matches[0] : null;
+  const possible = row.evidence.possiblePlexMovie;
+  if (possible) {
+    return (
+      <div className="missing-key-evidence missing-movie-comparison">
+        {[{
+          label: "Listed in Radarr",
+          title: movie.title,
+          year: movie.year,
+          poster: row.posterUrl,
+          thumb: null,
+          detail: undefined,
+        }, {
+          label: "Listed in Plex",
+          title: possible.title,
+          year: possible.year,
+          thumb: `/library/metadata/${encodeURIComponent(possible.ratingKey)}/thumb`,
+          poster: undefined,
+          detail: possible.director ? "Directed by " + possible.director : undefined,
+        }].map((card) => (
+          <section key={card.label} className="missing-match-card">
+            <PosterThumb
+              thumb={card.thumb}
+              src={card.poster}
+              mediaType="movie"
+              width={144}
+              height={216}
+              className="missing-match-poster"
+            />
+            <div>
+              <span className="missing-evidence-label">{card.label}</span>
+              <h4>{card.title}</h4>
+              <small>{card.year}</small>
+              {card.detail && <p>{card.detail}</p>}
+              {!card.thumb && movie.imdb && /^tt\d+$/.test(movie.imdb) && (
+                <div>
+                  <a
+                    className="missing-evidence-action"
+                    href={`https://www.imdb.com/title/${movie.imdb}/`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    IMDb listing <ArrowUpRight />
+                  </a>
+                </div>
+              )}
+            </div>
+          </section>
+        ))}
+      </div>
+    );
+  }
   if (row.type === "metadata" && match) {
     const differences = (["tmdb", "imdb"] as const).filter((kind) =>
       movie[kind] && !match[kind].includes(movie[kind]!)
@@ -211,7 +263,7 @@ function KeyEvidence({ row, selected, choose, resolution }: { row: Row } & Match
           <div>
             <dt>Plex match</dt>
             <dd className="missing-fact-action">
-              <span>{match ? match.title : "No matching movie ID found"}</span>
+              <span>{match ? match.title : "Librarian couldn’t identify the Plex entry"}</span>
               {match && (row.stale || primaryRatingKey(row) !== match.ratingKey) && (
                 <ServiceLink row={row} ratingKey={match.ratingKey} />
               )}
@@ -231,7 +283,7 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
           <Clock3 />Saved evidence from an earlier audit. Sync Librarian before acting on it.
         </p>
       )}
-      {!controls.resolution && (
+      {!row.evidence.possiblePlexMovie && !controls.resolution && (
         <div className="missing-next-step">
           <h3>Next step</h3>
           <p>{view.nextStep}</p>
@@ -244,6 +296,12 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
         </div>
       </div>
       <KeyEvidence row={row} {...controls} />
+      {row.evidence.possiblePlexMovie && (
+        <div className="missing-next-step missing-candidate-step">
+          <h3>Next step</h3>
+          <p>{view.nextStep}</p>
+        </div>
+      )}
       <div className="missing-detail-footer">
         <details className="missing-technical">
           <summary>
@@ -310,7 +368,7 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
             </section>
             <section>
               <h3>Plex matches</h3>
-              {!matches.length && <p>No matching catalog entries.</p>}
+              {!matches.length && <p>No catalog entry matched by movie ID or verified path.</p>}
               {matches.map((match) => (
                 <div key={match.ratingKey}>
                   <a
