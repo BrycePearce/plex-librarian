@@ -1,4 +1,5 @@
 import { dirname, posix } from 'node:path';
+import { createHash } from 'node:crypto';
 import { lstatChain } from './pathNamespace.ts';
 import { HistoricalUnlinkNotAttempted } from './historicalDownloadErrors.ts';
 import { exactHistoricalId, historicalNativeStat } from './historicalNativeStat.ts';
@@ -78,6 +79,66 @@ export function historicalMountEntry(
   return { mount: match.line, entry: `${match.fields[2]}:${posix.join(filesystemRoot, relative)}` };
 }
 
+/** Read-only evidence for a negative lookup. Pin the root, boot and mount namespace
+ * independently of the file. Never trust the container's fallback root filesystem. */
+export async function historicalAbsenceRoot(root: string) {
+  absolute(root);
+  const [mounts, boot, namespace, directory] = await Promise.all([
+    Deno.readTextFile('/proc/self/mountinfo'),
+    Deno.readTextFile('/proc/sys/kernel/random/boot_id'),
+    Deno.readLink('/proc/self/ns/mnt'),
+    lstatChain(root),
+  ]);
+  const mount = historicalMountEntry(root, mounts).mount;
+  if (!directory.isDirectory || mount === historicalMountEntry('/', mounts).mount) {
+    throw new Error('The downloads mount could not be identified');
+  }
+  // Open the directory read-only without walking a potentially large downloads folder.
+  (await Deno.open(root, { read: true })).close();
+  const stat = await historicalNativeStat(root, 'download root');
+  if (stat.type !== 0x4000) throw new Error('Download root changed');
+  const fingerprint = createHash('sha256')
+    .update(JSON.stringify([root, boot, namespace, mount, stableFilesystemIdentity(stat)]))
+    .digest('hex');
+  return { mounts, mount, fingerprint };
+}
+
+export function historicalAbsenceStamp(
+  root: Awaited<ReturnType<typeof historicalAbsenceRoot>>,
+  path: string,
+) {
+  return historicalMountEntry(path, root.mounts).mount === root.mount
+    ? root.fingerprint
+    : undefined;
+}
+
+export class HistoricalSourceMissing extends Deno.errors.NotFound {}
+
+export async function verifiedHistoricalAbsence(path: string, root: string, stamp: string) {
+  absolute(path);
+  if (!beneath(path, root)) return false;
+  const matches = async () =>
+    historicalAbsenceStamp(await historicalAbsenceRoot(root), path) === stamp;
+  if (!await matches()) return false;
+  let parent = root;
+  for (const name of path.slice(root.length + 1).split('/')) {
+    const child = parent + '/' + name;
+    try {
+      const info = await Deno.lstat(child);
+      if (!info.isDirectory || info.isSymlink) return false;
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      // Require a readable, symlink-free parent even when the missing component
+      // is the season directory several levels above the reviewed filename.
+      if (!(await lstatChain(parent)).isDirectory) return false;
+      (await Deno.open(parent, { read: true })).close();
+      return await matches();
+    }
+    parent = child;
+  }
+  return false;
+}
+
 export async function inspectHistoricalFile(
   path: string,
   root: string,
@@ -96,7 +157,10 @@ export async function inspectHistoricalFile(
   ) throw new Error('Cleanup scope is unsafe');
   const rootInfo = await lstatChain(root);
   if (!rootInfo.isDirectory) throw new Error('Download root is not a directory');
-  const info = await lstatChain(path);
+  const info = await lstatChain(path).catch((error) => {
+    if (error instanceof Deno.errors.NotFound) throw new HistoricalSourceMissing(error.message);
+    throw error;
+  });
   if (!info.isFile) throw new Error('Historical source is not a regular file');
   const parent = await lstatChain(dirname(path));
   if (!parent.isDirectory) throw new Error('Historical parent is not a directory');

@@ -17,6 +17,7 @@ import { historicalAppDataRoot, listHistoricalAccess } from '../../arr/historica
 import {
   historicalRootUnchanged,
   unlinkHistoricalFile,
+  verifiedHistoricalAbsence,
 } from '../../mediaDeletion/historicalDownloadIdentity.ts';
 import { lstatChain } from '../../mediaDeletion/pathNamespace.ts';
 import {
@@ -97,11 +98,19 @@ export async function ensureHistoricalDownloadPhase(
       p.selection.ratingKey,
       ...(p.selection.showRatingKey ? [p.selection.showRatingKey] : []),
     ]));
+    // History uses the Arr source name, which may differ from the local mount path.
+    const skippedBySource = new Map<string, Set<string>>();
+    for (const { source, reason, details } of checked.preview.skipped) {
+      const reasons = skippedBySource.get(source) ?? new Set<string>();
+      reasons.add(details ? `${reason} (${details})` : reason);
+      skippedBySource.set(source, reasons);
+    }
     return {
       active,
       prepared,
       checked,
       keys,
+      skippedBySource,
       acceptedIds: new Set(checked.accepted.map((c) => c.id)),
     };
   };
@@ -160,13 +169,12 @@ export async function ensureHistoricalDownloadPhase(
       if (cancelled() || hasPriorServiceAttempt) {
         throw new Error('Optional discovery was cancelled or service execution already began');
       }
-      if (
-        !listHistoricalAccess(target.serverId).some((a) =>
-          a.id === discovery.accessId && a.configuration.enabled &&
-          a.revision === discovery.accessRevision
-        )
-      ) throw new Error('Reviewed historical access changed; optional cleanup skipped');
-      const { checked, prepared } = await operation();
+      const access = listHistoricalAccess(target.serverId).find((a) =>
+        a.id === discovery.accessId && a.configuration.enabled &&
+        a.revision === discovery.accessRevision
+      );
+      if (!access) throw new Error('Reviewed historical access changed; optional cleanup skipped');
+      const { checked, prepared, skippedBySource } = await operation();
       if (delegate(id, discovery, checked, prepared.plans)) continue;
       const candidate = checked.accepted.find((c) =>
         c.filesystem.path === discovery.path &&
@@ -179,8 +187,58 @@ export async function ensureHistoricalDownloadPhase(
         )
       );
       if (!candidate) {
+        const missingKey = serviceOwnedFingerprint([
+          discovery.path,
+          access.id,
+          access.revision,
+          discovery.service ?? 'sonarr',
+          historicalOwnerId(discovery),
+          discovery.lineage,
+        ]);
+        if (
+          discovery.absenceStamp && (discovery.contexts?.length ?? 1) === 1 &&
+          checked.missing.has(missingKey)
+        ) {
+          if (
+            !await verifiedHistoricalAbsence(
+              discovery.path,
+              access.configuration.localRoot,
+              discovery.absenceStamp,
+            )
+          ) {
+            throw new Error(
+              'The path or its downloads mount changed during the absence check. Verify the exact path in the configured download folder.',
+            );
+          }
+          withTransaction((db) => {
+            if (
+              !activeServerMatches(db, target.serverId) ||
+              !db.prepare(
+                'SELECT 1 FROM historical_download_access WHERE id=? AND server_id=? AND revision=?',
+              ).value(access.id, target.serverId, access.revision)
+            ) {
+              throw new Error('Download access or active server changed');
+            }
+            const changed = db.prepare(
+              `UPDATE historical_download_journal SET status='already_absent',reason=NULL,finished_at=?
+               WHERE id=? AND status='pending' AND evidence=? AND EXISTS
+               (SELECT 1 FROM historical_download_reservations WHERE entry=? AND journal_id=?)
+               AND NOT EXISTS (SELECT 1 FROM deletion_targets WHERE operation_id=? AND status='cancelled')`,
+            ).run(Date.now(), id, evidence, entry, id, target.operationId);
+            if (changed !== 1) {
+              throw new Error('Optional journal changed before confirming absence');
+            }
+            db.prepare(
+              'DELETE FROM historical_download_reservations WHERE entry=? AND journal_id=?',
+            ).run(entry, id);
+          });
+          continue;
+        }
+        const reasons = skippedBySource.get(discovery.lineage.source);
         throw new Error(
-          'The reviewed historical path is absent, changed, retained or could not be verified',
+          reasons
+            ? [...reasons].join(' · ')
+            : 'Verification found no matching file with the reviewed import history and ownership. Check the exact download path and its download-client ownership.',
         );
       }
       // Every owner of a merged physical entry must have been explicitly reviewed.

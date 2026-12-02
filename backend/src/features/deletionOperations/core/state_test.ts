@@ -47,6 +47,19 @@ Deno.test('operation completion preserves service counts and large totals while 
     assertEquals(payload.completedCount, 1);
     assertEquals(payload.warningCount, 0);
     assertEquals(payload.optionalWarningCount, 2);
+    sqlite.exec(`
+      UPDATE deletion_operations SET status='running' WHERE id='operation';
+      DELETE FROM historical_download_journal WHERE status IN ('failed','uncertain');
+      WITH RECURSIVE episodes(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM episodes WHERE n<13)
+      INSERT INTO historical_download_journal SELECT 'operation','already_absent' FROM episodes;
+    `);
+    refreshDeletionOperation(sqlite, 'operation');
+    assertEquals(
+      sqlite.prepare(
+        "SELECT status,logical_size_removed FROM deletion_operations WHERE id='operation'",
+      ).value(),
+      ['completed', 10],
+    );
   } finally {
     sqlite.close();
   }

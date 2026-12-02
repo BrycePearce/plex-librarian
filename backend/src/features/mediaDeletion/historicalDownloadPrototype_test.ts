@@ -5,12 +5,14 @@ import {
   historicalSelectedFilesUnchanged,
 } from './historicalDownloadLineage.ts';
 import {
+  historicalAbsenceRoot,
   historicalFileUnchanged,
   historicalMountEntry,
   historicalRootUnchanged,
   inspectHistoricalFile,
   stableFilesystemIdentity,
   unlinkHistoricalFile,
+  verifiedHistoricalAbsence,
 } from './historicalDownloadIdentity.ts';
 import type { SonarrSeriesSnapshot } from '../../integrations/arr/client.ts';
 
@@ -216,6 +218,16 @@ Deno.test({
       inspectHistoricalFile(`${temp}/alias/episode`, `${temp}/alias`, `${temp}/source`)
     );
     await Deno.writeTextFile(`${temp}/app/bind-snapshot.json`, JSON.stringify(alias));
+    const { fingerprint } = await historicalAbsenceRoot(`${temp}/alias`);
+    strictEqual(
+      await verifiedHistoricalAbsence(
+        `${temp}/alias/missing/episode`,
+        `${temp}/alias`,
+        fingerprint,
+      ),
+      true,
+    );
+    await Deno.writeTextFile(`${temp}/app/absence-stamp`, fingerprint);
     await Deno.stat(`${temp}/source/episode`);
   },
 });
@@ -228,6 +240,14 @@ Deno.test({
     strictEqual(temp.startsWith('/tmp/plex-historical-gate-'), true);
     const snapshot = JSON.parse(await Deno.readTextFile(`${temp}/app/bind-snapshot.json`));
     strictEqual(await historicalRootUnchanged(snapshot), false);
+    const fingerprint = await Deno.readTextFile(`${temp}/app/absence-stamp`);
+    const absent = await verifiedHistoricalAbsence(
+      `${temp}/alias/episode`,
+      `${temp}/alias`,
+      fingerprint,
+    )
+      .catch(() => false);
+    strictEqual(absent, false);
     await Deno.stat(`${temp}/source/episode`);
   },
 });

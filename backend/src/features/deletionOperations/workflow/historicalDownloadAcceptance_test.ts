@@ -1,4 +1,4 @@
-import { deepStrictEqual, strictEqual } from 'node:assert';
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert';
 import type { ArrDeleteTarget } from '../../arr/delete.ts';
 import type { ServiceOwnedPlan } from '../../mediaDeletion/serviceOwnedPlanning.ts';
 import type {
@@ -9,9 +9,16 @@ import type {
 import type { HistoricalImportEvidence } from '../../../integrations/arr/historicalImports.ts';
 import type { SonarrSeriesSnapshot } from '../../../integrations/arr/client.ts';
 import type { DeletionWorkTarget } from '../core/types.ts';
+import {
+  historicalAbsenceRoot,
+  verifiedHistoricalAbsence,
+} from '../../mediaDeletion/historicalDownloadIdentity.ts';
 
 Deno.env.set('DB_PATH', ':memory:');
 const { withTransaction } = await import('../../../db/index.ts');
+const { discoverHistoricalDownloads } = await import(
+  '../../mediaDeletion/serviceOwnedDiscovery.ts'
+);
 const { collectHistoricalDownloads, historicalOwnerContexts } = await import(
   '../../mediaDeletion/historicalDownloadPlanning.ts'
 );
@@ -42,14 +49,65 @@ withTransaction((db) =>
 
 Deno.test({
   name:
+    'absence requires the reviewed mount and root, a searchable path and an exact negative lookup',
+  ignore: Deno.build.os !== 'linux',
+  fn: async () => {
+    const fixture = await Deno.makeTempDir({ dir: '/dev/shm' });
+    try {
+      const root = fixture + '/downloads';
+      await Deno.mkdir(root);
+      const { fingerprint } = await historicalAbsenceRoot(root);
+      const path = root + '/season/episode.mkv';
+      strictEqual(await verifiedHistoricalAbsence(path, root, fingerprint), true);
+      strictEqual(await verifiedHistoricalAbsence(path, root, 'other-mount'), false);
+      strictEqual(await verifiedHistoricalAbsence(fixture + '/outside', root, fingerprint), false);
+      await Deno.symlink(fixture + '/missing', root + '/season');
+      strictEqual(await verifiedHistoricalAbsence(path, root, fingerprint), false);
+      await Deno.remove(root + '/season');
+      await Deno.mkdir(root + '/season');
+      await Deno.writeTextFile(path, 'present');
+      strictEqual(await verifiedHistoricalAbsence(path, root, fingerprint), false);
+      if (Deno.uid() !== 0) {
+        await Deno.chmod(root + '/season', 0);
+        try {
+          await rejects(
+            () => verifiedHistoricalAbsence(path, root, fingerprint),
+            Deno.errors.PermissionDenied,
+          );
+        } finally {
+          await Deno.chmod(root + '/season', 0o700);
+        }
+        await Deno.chmod(root + '/season', 0o111);
+        try {
+          await rejects(
+            () => verifiedHistoricalAbsence(root + '/season/missing.mkv', root, fingerprint),
+            Deno.errors.PermissionDenied,
+          );
+        } finally {
+          await Deno.chmod(root + '/season', 0o700);
+        }
+      }
+      await Deno.rename(root, root + '-old');
+      await rejects(() => verifiedHistoricalAbsence(path, root, fingerprint));
+      await Deno.mkdir(root);
+      strictEqual(await verifiedHistoricalAbsence(path, root, fingerprint), false);
+    } finally {
+      await Deno.remove(fixture, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name:
     'native collector and durable optional phase: 100-file season, shared contexts, retained aliases, new job, replacement, bounded large manifest',
   ignore: Deno.build.os !== 'linux',
   fn: async () => {
-    const root = await Deno.makeTempDir({ prefix: 'historical-season-' });
+    const root = await Deno.makeTempDir({ dir: '/dev/shm', prefix: 'historical-season-' });
     try {
       const downloads = root + '/downloads';
       const library = root + '/library';
       await Deno.mkdir(downloads);
+      await Deno.mkdir(downloads + '/pack');
       await Deno.mkdir(library);
       let historyReads = 0;
       let seriesReads = 0;
@@ -60,7 +118,8 @@ Deno.test({
       const current: SonarrSeriesSnapshot = { files: [], episodes: [] };
       for (let index = 1; index <= 103; index++) {
         const name = index + '.mkv';
-        const source = downloads + '/' + name;
+        const relative = index >= 84 && index <= 96 ? 'pack/' + name : name;
+        const source = downloads + '/' + relative;
         const path = library + '/' + name;
         await Deno.writeTextFile(source, 'fixture');
         if (index % 2) await Deno.link(source, path);
@@ -88,7 +147,7 @@ Deno.test({
           fileId: index,
           episodeId: index,
           importedPath: '/library/' + name,
-          droppedPath: '/downloads/' + name,
+          droppedPath: '/downloads/' + relative,
           date: '2026-01-01',
           downloadId: null,
         });
@@ -192,6 +251,7 @@ Deno.test({
           instanceId,
           recordId: f.seriesId,
           fileId: f.id,
+          episodeIds: f.episodeIds,
           presence: 'current',
           effectsComplete: true,
           files: [{ path: f.path, size: f.size }],
@@ -431,6 +491,18 @@ Deno.test({
       manifests = 1;
       // Changes after preview: the current job and replacement must veto their old evidence.
       newJob = true;
+      await Deno.remove(downloads + '/pack', { recursive: true });
+      await Deno.remove(downloads + '/97.mkv');
+      const discovered = await discoverHistoricalDownloads(
+        1,
+        plans,
+        arr,
+        new Map([['1:701', current], ['2:702', otherCurrent]]),
+      );
+      const pack = discovered.scope.filter((d) => d.path.startsWith(downloads + '/pack/'));
+      strictEqual(pack.length, 13);
+      strictEqual(pack.every((d) => typeof d.absenceStamp === 'string'), true);
+      historyReads = 2;
       current.files[98].size = 8;
       plans[0].historicalRetainedEntries!.push({
         id: 'plex:retained:/plex-alias/101.mkv',
@@ -449,9 +521,16 @@ Deno.test({
           )
         );
         preview.accepted.forEach((c) => {
+          const discovery = discovered.scope.find((d) => d.lineage.source === c.lineage.source);
+          const evidence = c.lineage.source.startsWith('/downloads/pack/') ||
+              c.lineage.source === '/downloads/101.mkv'
+            ? discovery
+            : c.lineage.source === '/downloads/97.mkv'
+            ? { ...discovery, absenceStamp: undefined }
+            : c;
           db.prepare(
             "INSERT INTO historical_download_journal(id,operation_id,entry,evidence,status) VALUES(?,?,?,?,'pending')",
-          ).run(c.id, operationId, c.filesystem.entry, JSON.stringify(c));
+          ).run(c.id, operationId, c.filesystem.entry, JSON.stringify(evidence));
           db.prepare('INSERT INTO historical_download_reservations VALUES(?,?)').run(
             c.filesystem.entry,
             c.id,
@@ -491,7 +570,7 @@ Deno.test({
       } as unknown as NonNullable<Parameters<typeof ensureHistoricalDownloadPhase>[1]>;
       const work = { operationId, serverId: 1 } as DeletionWorkTarget;
       const lateCandidate = [...preview.accepted].sort((a, b) => a.id.localeCompare(b.id))
-        .slice(30).find((c) => Number(c.lineage.source.split('/').pop()!.split('.')[0]) < 99)!;
+        .slice(30).find((c) => Number(c.lineage.source.split('/').pop()!.split('.')[0]) < 84)!;
       lateJobName = lateCandidate.lineage.source.split('/').pop()!;
       await ensureHistoricalDownloadPhase(work, runtime);
       const validations = withTransaction((db) =>
@@ -511,7 +590,25 @@ Deno.test({
         db.prepare('SELECT status,COUNT(*) FROM historical_download_journal GROUP BY status')
           .values<[string, number]>()
       );
-      deepStrictEqual(Object.fromEntries(outcomes), { changed: 4, success: 97 });
+      deepStrictEqual(Object.fromEntries(outcomes), {
+        already_absent: 13,
+        changed: 3,
+        skipped: 2,
+        success: 83,
+      });
+      const absentPaths = withTransaction((db) =>
+        db.prepare(
+          "SELECT json_extract(evidence,'$.path'),intent_at FROM historical_download_journal WHERE status='already_absent' ORDER BY 1",
+        ).values<[string, number | null]>()
+      );
+      deepStrictEqual(absentPaths, pack.map((d) => d.path).sort().map((path) => [path, null]));
+      const retained = withTransaction((db) =>
+        db.prepare(
+          "SELECT reason FROM historical_download_journal WHERE status='skipped' AND reason LIKE '%retained service owner%'",
+        )
+          .value<[string]>()
+      );
+      strictEqual(retained?.[0]?.includes('retained service owner claims this source'), true);
       const claimedCandidate = preview.accepted.find((c) =>
         c.lineage.source === '/downloads/100.mkv'
       )!;
@@ -685,7 +782,7 @@ Deno.test({
           inventories,
           manifests,
           prepares,
-          historicalSuccesses: 97,
+          historicalSuccesses: 83,
           serviceCalls,
         }),
       );

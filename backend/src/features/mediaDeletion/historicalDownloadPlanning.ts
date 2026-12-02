@@ -21,6 +21,7 @@ import {
 import {
   type HistoricalFileSnapshot,
   historicalMountEntry,
+  HistoricalSourceMissing,
   inspectHistoricalFile,
 } from './historicalDownloadIdentity.ts';
 import {
@@ -257,9 +258,11 @@ export async function collectHistoricalDownloads(
   deferJobClaims = false,
   historyCache: HistoricalHistoryCache = new Map(),
   signal?: AbortSignal,
-): Promise<{ preview: HistoricalDownloadPreview; accepted: AcceptedHistoricalDownload[] }> {
+) {
   const access = listHistoricalAccess(serverId);
   const accepted: AcceptedHistoricalDownload[] = [];
+  const missing = new Map<string, string>();
+  const absenceVetoes = new Set<string>();
   const skipped: HistoricalDownloadPreview['skipped'] = [];
   const handled: NonNullable<HistoricalDownloadPreview['handled']> = [];
   const manifests = new Map<string, DownloadJob>();
@@ -483,14 +486,21 @@ export async function collectHistoricalDownloads(
           // Disabling cleanup withdraws mutation permission, not the saved
           // translation's evidence that a retained owner claims this same entry.
           const local = historicalTranslation(source, root.configuration);
-          blockedEntries.add(historicalMountEntry(local, ownerMounts).entry);
+          const entry = historicalMountEntry(local, ownerMounts).entry;
+          blockedEntries.add(entry);
+          absenceVetoes.add(entry);
           // An unselected historical owner is a retained claim too. Its saved
           // translation may traverse a symlink even though mutation sources may
           // not. Failed alias reads must hold the context, never erase its veto.
           const alias = await claimAlias(local);
-          if (alias) blockedEntries.add(historicalMountEntry(alias, ownerMounts).entry);
+          if (alias) {
+            const aliasEntry = historicalMountEntry(alias, ownerMounts).entry;
+            blockedEntries.add(aliasEntry);
+            absenceVetoes.add(aliasEntry);
+          }
         }
       }
+      for (const entry of claimedEntries) absenceVetoes.add(entry);
       for (const candidate of uncoveredCandidates) {
         signal?.throwIfAborted();
         if (accepted.length >= 10_000) {
@@ -513,11 +523,30 @@ export async function collectHistoricalDownloads(
           const root = roots[0];
           const path = historicalTranslation(candidate.source, root.configuration);
           candidateEntry = historicalMountEntry(path, ownerMounts).entry;
+          const entry = candidateEntry;
           const filesystem = await inspectHistoricalFile(
             path,
             root.configuration.localRoot,
             historicalAppDataRoot(),
-          );
+          ).catch((error) => {
+            if (error instanceof HistoricalSourceMissing && !claimedPaths.has(candidate.source)) {
+              const app = historicalMountEntry(historicalAppDataRoot(), ownerMounts).entry;
+              if (entry !== app && !entry.startsWith(app + '/')) {
+                missing.set(
+                  serviceOwnedFingerprint([
+                    path,
+                    root.id,
+                    root.revision,
+                    target.instanceType,
+                    seriesId,
+                    candidate,
+                  ]),
+                  entry,
+                );
+              }
+            }
+            throw error;
+          });
           if (claimedPaths.has(candidate.source) || claimedEntries.has(filesystem.entry)) {
             throw new Error('A current or retained service owner claims this source or its alias');
           }
@@ -538,6 +567,9 @@ export async function collectHistoricalDownloads(
           };
           accepted.push({ ...value, id: serviceOwnedFingerprint(value) });
         } catch (error) {
+          if (candidateEntry && !(error instanceof HistoricalSourceMissing)) {
+            absenceVetoes.add(candidateEntry);
+          }
           if (candidateEntry) blockedEntries.add(candidateEntry);
           skipped.push({
             source: candidate.source,
@@ -614,7 +646,11 @@ export async function collectHistoricalDownloads(
     skipped,
     handled,
   };
-  return { preview, accepted: unique };
+  if (incompleteContext) missing.clear();
+  for (const [key, entry] of missing) {
+    if (absenceVetoes.has(entry)) missing.delete(key);
+  }
+  return { preview, accepted: unique, missing };
 }
 
 /** Preserve complete ownership while reserving and unlinking each physical name once. */

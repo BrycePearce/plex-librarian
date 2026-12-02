@@ -23,6 +23,14 @@ Deno.test("legacy changed outcomes explain uncertainty without claiming files re
     historicalOutcomeDescription({ ...outcome, reason: "Download ownership changed" }),
     "Needs review (changed) — Download ownership changed",
   );
+  assertEquals(
+    historicalOutcomeDescription({
+      ...outcome,
+      status: "skipped",
+      reason: "The reviewed historical path is absent, changed, retained or could not be verified",
+    }),
+    "Skipped before local deletion. This older result did not record which check failed. Check whether the exact download path still exists and whether a download job owns it.",
+  );
 });
 
 Deno.test("confirmed delegated cleanup is distinct from local deletion, absence and unresolved work", () => {
@@ -121,16 +129,17 @@ Deno.test("historical operation outcomes render bounded pages with exact failure
         />,
       );
     });
-    assertEquals(renderer.root.findAllByType("p").length, 0);
-    await act(async () =>
-      renderer.root.findByType("details").props.onToggle({ currentTarget: { open: true } })
-    );
-    assertEquals(renderer.root.findAllByType("p").length, 51);
+    assertEquals(renderer.root.findAllByType("li").length, 50);
+    assertEquals(renderer.root.findAllByType("details").length, 2);
+    assertEquals(renderer.root.findAllByType("p")[1].children, [
+      "Needs review (changed) — Owner changed",
+    ]);
     await act(async () => renderer.root.findAllByType("button")[1].props.onClick());
     assertEquals(renderer.root.findAllByType("p").map((p) => p.children.join("")), [
       "51–51 of 51 paths shown.",
-      "/download/50: Needs review (changed) — Owner changed",
+      "Needs review (changed) — Owner changed",
     ]);
+    assertEquals(renderer.root.findByType("li").children, ["50"]);
   } finally {
     await act(async () => renderer?.unmount());
     globals.IS_REACT_ACT_ENVIRONMENT = previous;

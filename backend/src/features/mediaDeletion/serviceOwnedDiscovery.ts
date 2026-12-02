@@ -5,6 +5,8 @@ import type { HistoricalDownloadPreview } from '../../../../shared/historicalDow
 import type { NewDeletionTarget } from '../deletionOperations/service.ts';
 import type { ArrDeleteTarget } from '../arr/delete.ts';
 import { historicalTranslation, listHistoricalAccess } from '../arr/historicalDownloadAccess.ts';
+import { boundedHistoricalInspection } from '../arr/historicalAccessInspection.ts';
+import { historicalAbsenceRoot, historicalAbsenceStamp } from './historicalDownloadIdentity.ts';
 import {
   historicalDownloadLineage,
   type HistoricalLineageCandidate,
@@ -27,11 +29,12 @@ export type HistoricalDiscovery = HistoricalOwner & {
   path: string;
   accessId: string;
   accessRevision: string;
+  absenceStamp?: string;
   lineage: HistoricalLineageCandidate;
 };
 
 /** Read history once per title, sharing the native inventory already needed for the preview.
- * No filesystem, alias, download-ownership or repeated stability reads belong here. */
+ * Pin each configured mount once for later absence checks. Never inspect individual files here. */
 export async function discoverHistoricalDownloads(
   serverId: number,
   plans: ServiceOwnedPlan[],
@@ -41,6 +44,10 @@ export async function discoverHistoricalDownloads(
   radarrFiles: NonNullable<ServiceOwnedPlanningInput['radarrFiles']> = new Map(),
 ): Promise<{ preview: HistoricalDownloadPreview; scope: HistoricalDiscovery[] }> {
   const scope: HistoricalDiscovery[] = [];
+  const rootsObserved = new Map<
+    string,
+    Promise<Awaited<ReturnType<typeof historicalAbsenceRoot>> | undefined>
+  >();
   const skipped: HistoricalDownloadPreview['skipped'] = [];
   const access = listHistoricalAccess(serverId).filter((root) =>
     root.configuration.enabled && root.configuration.localRoot
@@ -109,13 +116,29 @@ export async function discoverHistoricalDownloads(
         }
         if (scope.length >= 10_000) throw new Error('History discovery budget exceeded');
         const root = roots[0];
+        const path = historicalTranslation(candidate.source, root.configuration);
+        let observation = rootsObserved.get(root.configuration.localRoot);
+        if (!observation) {
+          observation = boundedHistoricalInspection(
+            historicalAbsenceRoot(root.configuration.localRoot),
+            1500,
+          )
+            .catch(() => undefined);
+          rootsObserved.set(root.configuration.localRoot, observation);
+        }
+        const observed = await observation;
+        let absenceStamp: string | undefined;
+        try {
+          if (observed) absenceStamp = historicalAbsenceStamp(observed, path);
+        } catch { /* Ambiguous mounts provide no absence evidence. */ }
         const value = {
           discovery: 1 as const,
           instanceId: context.instanceId,
           ...(target.instanceType === 'radarr'
             ? { service: 'radarr' as const, movieId: context.seriesId }
             : { seriesId: context.seriesId }),
-          path: historicalTranslation(candidate.source, root.configuration),
+          path,
+          ...(absenceStamp ? { absenceStamp } : {}),
           accessId: root.id,
           accessRevision: root.revision,
           lineage: candidate,
