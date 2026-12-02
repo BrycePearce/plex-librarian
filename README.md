@@ -55,7 +55,7 @@ Choose **Sign in with Plex**, select your server, and let the first sync finish.
 
 ### Docker Compose
 
-Download [compose.yaml](compose.yaml) and start Plex Librarian from the same directory:
+From the repository root, run:
 
 ```bash
 docker compose up -d
