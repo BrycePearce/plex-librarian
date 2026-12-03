@@ -98,6 +98,19 @@ export interface MissingContentResponse {
   instances: Array<{ id: number; name: string }>;
   libraries: Array<{ key: string; title: string }>;
 }
+
+/** A conflicting secondary ID or an absent provider ID is insufficient to recommend a rematch. */
+export function hasMovieMatchConflict(
+  evidence: MissingContentResponse['rows'][number]['evidence'],
+) {
+  const exact = evidence.matches.filter((match) => match.exact);
+  if (exact.length !== 1) return false;
+  const match = exact[0];
+  const providers = ['tmdb', 'imdb'] as const;
+  return !providers.some((k) => evidence.movie[k] && match[k].includes(evidence.movie[k]!)) &&
+    providers.some((k) => evidence.movie[k] && match[k].length === 1);
+}
 export type MovieMatchReview =
   | { status: 'ready'; fingerprint: string }
-  | { status: 'manual' | 'matched' | 'pending'; message: string };
+  | { status: 'manual'; message: string; reason?: 'file_unverified' }
+  | { status: 'matched' | 'pending'; message: string };

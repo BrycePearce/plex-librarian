@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { PosterThumb } from "../../components/PosterThumb.tsx";
 import { findingPresentation } from "./findingPresentation.ts";
+import { hasMovieMatchConflict } from "../../../../shared/missingContent.ts";
 import "../../components/dataSurfaces.css";
 import type { Issue, IssueFilters } from "../../../../shared/missingIncidents.ts";
 import type { IssueSource } from "./issueSource.ts";
@@ -147,8 +148,7 @@ export function MissingContentView(
   const instance = (id: number) => data?.instances.find((i) => i.id === id)?.name || "Manager";
   const matchFinding =
     selected?.type === "metadata" && selected.movie.evidence.matches.length === 1 &&
-      selected.movie.evidence.diagnosis?.code !== "metadata_ids_missing" &&
-      !selected.movie.evidence.reason.startsWith("Plex lacks")
+      hasMovieMatchConflict(selected.movie.evidence)
       ? selected
       : undefined;
   const managerUrl = selected && "movie" in selected && selected.movie.evidence.possiblePlexMovie
@@ -557,8 +557,8 @@ export function MissingContentView(
 
 const issueTypes = [
   ["queue", "Import warnings", "A completed download needs attention in Sonarr or Radarr."],
-  ["missing", "Missing movies", "Radarr has the movie file, but Plex could not find the movie."],
-  ["metadata", "Metadata", "Plex and Radarr disagree about which movie a file belongs to."],
+  ["missing", "Missing movies", "The mapped Plex library doesn’t list the copy Radarr imported."],
+  ["metadata", "Metadata", "Compare the movie identifiers recorded by Plex and Radarr."],
   [
     "version",
     "Copy unverified",
@@ -591,7 +591,11 @@ function FindingRow(
   const finding = movie
     ? findingPresentation(movie).label
     : issuePresentation(row, library).summary.replace(/\.$/, "");
-  const tone = movie?.evidence.possiblePlexMovie?.conflictingId ? "metadata" : row.type;
+  const tone = movie?.evidence.possiblePlexMovie?.conflictingId
+    ? "metadata"
+    : row.type === "metadata" && movie && !hasMovieMatchConflict(movie.evidence)
+    ? "unable"
+    : row.type;
   return (
     <div className={`missing-row is-${row.type}`}>
       <button type="button" className="missing-row-summary" aria-haspopup="dialog" onClick={onOpen}>

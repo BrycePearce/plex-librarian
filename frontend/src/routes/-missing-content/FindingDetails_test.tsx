@@ -67,12 +67,13 @@ Deno.test("metadata comparison exposes conflicting IDs and Plex action; stale ev
     <FindingDetails row={row} />,
   );
   const visible = html.split("<details")[0];
-  assertStringIncludes(visible, "Open Plex");
-  assertStringIncludes(visible, row.posterUrl);
-  assertStringIncludes(visible, encodeURIComponent("/library/metadata/7/thumb"));
-  assertStringIncludes(visible, "Plex movie title");
-  assertStringIncludes(visible, "https://www.imdb.com/title/tt123/");
-  assertStringIncludes(visible, "https://www.imdb.com/title/tt456/");
+  assertStringIncludes(visible, "there’s nothing to fix");
+  const details = html.split("<details")[1];
+  assertStringIncludes(details, row.posterUrl);
+  assertStringIncludes(details, encodeURIComponent("/library/metadata/7/thumb"));
+  assertStringIncludes(details, "Plex movie title");
+  assertStringIncludes(details, "https://www.imdb.com/title/tt123/");
+  assertStringIncludes(details, "https://www.imdb.com/title/tt456/");
   assertStringIncludes(html.split("<details")[1], "tt456");
   assertStringIncludes(visible, "The TMDB ID matches, but the IMDb IDs differ.");
   assertEquals(visible.includes(">TMDB</th>"), false);

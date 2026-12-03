@@ -1,5 +1,7 @@
 import { ArrowUpRight, ChevronDown, Clock3, Star } from "lucide-react";
+import type { ReactNode } from "react";
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
+import { hasMovieMatchConflict } from "../../../../shared/missingContent.ts";
 import { PosterThumb } from "../../components/PosterThumb.tsx";
 import { findingPresentation } from "./findingPresentation.ts";
 
@@ -30,6 +32,8 @@ type MatchControls = {
   selected?: MatchService;
   choose?: (service: MatchService) => void;
   resolution?: boolean;
+  nextStep?: ReactNode;
+  compactComparison?: boolean;
 };
 function ServiceLink(
   { row, ratingKey, primary = false, onHandoff }: {
@@ -60,7 +64,8 @@ function ServiceLink(
 function primaryRatingKey(row: Row) {
   if (row.evidence.possiblePlexMovie) return row.evidence.possiblePlexMovie.ratingKey;
   const matches = row.evidence.matches;
-  return (row.type === "version" || row.evidence.diagnosis?.code === "metadata_ids_missing") &&
+  return (row.type === "version" ||
+      (row.type === "metadata" && !hasMovieMatchConflict(row.evidence))) &&
       matches.length === 1
     ? matches[0].ratingKey
     : undefined;
@@ -276,6 +281,8 @@ function KeyEvidence({ row, selected, choose, resolution }: { row: Row } & Match
 export function FindingDetails({ row, ...controls }: { row: Row } & MatchControls) {
   const view = findingPresentation(row);
   const { movie, matches } = row.evidence;
+  const informational = row.type === "metadata" && !hasMovieMatchConflict(row.evidence);
+  const collapseComparison = informational || controls.compactComparison;
   return (
     <div className={`missing-evidence missing-detail is-${row.type}`}>
       {row.stale && (
@@ -283,7 +290,7 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
           <Clock3 />Saved evidence from an earlier audit. Sync Librarian before acting on it.
         </p>
       )}
-      {!row.evidence.possiblePlexMovie && !controls.resolution && (
+      {!informational && !row.evidence.possiblePlexMovie && !controls.resolution && (
         <div className="missing-next-step">
           <h3>Next step</h3>
           <p>{view.nextStep}</p>
@@ -291,11 +298,21 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
       )}
       <div className="missing-evidence-intro">
         <div>
-          <h3 className="missing-problem-title">{view.headline}</h3>
-          <p>{controls.resolution ? view.summary : view.explanation}</p>
+          <h3 className="missing-problem-title">
+            {controls.compactComparison ? "Same title, different movie IDs" : view.headline}
+          </h3>
+          <p>
+            {controls.compactComparison
+              ? view.explanation
+              : controls.resolution
+              ? view.summary
+              : view.explanation}
+          </p>
         </div>
       </div>
-      <KeyEvidence row={row} {...controls} />
+      {informational && <p className="missing-candidate-step">{view.nextStep}</p>}
+      {!collapseComparison && <KeyEvidence row={row} {...controls} />}
+      {controls.nextStep}
       {row.evidence.possiblePlexMovie && (
         <div className="missing-next-step missing-candidate-step">
           <h3>Next step</h3>
@@ -308,10 +325,11 @@ export function FindingDetails({ row, ...controls }: { row: Row } & MatchControl
             Technical details<ChevronDown />
           </summary>
           <div className="incident-record">
+            {collapseComparison && <KeyEvidence row={row} resolution />}
             <section>
               <h3>Catalog check</h3>
               <p>{row.evidence.reason}</p>
-              {controls.resolution && <p>{view.explanation}</p>}
+              {controls.resolution && !controls.compactComparison && <p>{view.explanation}</p>}
               <dl>
                 <div>
                   <dt>First seen</dt>

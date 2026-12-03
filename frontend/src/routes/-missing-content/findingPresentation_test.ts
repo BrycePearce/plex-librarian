@@ -135,28 +135,27 @@ Deno.test("metadata mismatch distinguishes identity-only and trusted-path eviden
     paths: [],
     exact: false,
   }];
-  assertEquals(findingPresentation(row).label, "Possible movie mismatch");
+  assertEquals(findingPresentation(row).label, "Catalog IDs differ");
   assertEquals(
     findingPresentation(row).summary,
-    "This movie may appear in Plex with the wrong title or poster.",
+    "An ID difference alone doesn’t tell us the wrong movie was imported.",
   );
   assertStringIncludes(
     findingPresentation(row).explanation,
     "The TMDB ID matches, but the IMDb IDs differ.",
   );
-  assertStringIncludes(findingPresentation(row).explanation, "copy is also unverified");
   row.evidence.matches[0].exact = true;
-  assertStringIncludes(findingPresentation(row).explanation, "managed file path matches");
+  assertEquals(findingPresentation(row).label, "Catalog IDs differ");
   row.evidence.reason =
     "Plex lacks imdb identifiers. The exact managed path is present in the catalog.";
-  assertEquals(findingPresentation(row).label, "Plex IDs incomplete");
+  assertEquals(findingPresentation(row).label, "Catalog IDs unavailable");
 });
 
 Deno.test("confirmed absence is scoped to Plex catalog, not physical files", () => {
   const row = finding();
   row.type = "missing";
   const presentation = findingPresentation(row);
-  assertEquals(presentation.label, "Missing from Plex");
+  assertEquals(presentation.label, "Imported copy missing from Plex");
   assertStringIncludes(presentation.explanation, "does not prove the file is missing from disk");
 });
 

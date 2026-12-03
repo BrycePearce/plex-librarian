@@ -1,4 +1,5 @@
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
+import { hasMovieMatchConflict } from "../../../../shared/missingContent.ts";
 
 type Row = MissingContentResponse["rows"][number];
 export interface FindingPresentation {
@@ -110,13 +111,22 @@ export function findingPresentation(row: Row): FindingPresentation {
   switch (diagnosisCode(row)) {
     case "missing_from_plex":
       return result(
-        "Missing from Plex",
-        "Imported movie not found in Plex",
+        "Imported copy missing from Plex",
+        "Plex doesn’t list the file Radarr imported",
         "No movie ID or managed path matched in the selected library.",
         "A complete audit found no matching movie ID or managed path in this Plex library. This does not prove the file is missing from disk.",
         "Check Plex can access Radarr’s file. If it belongs in this library, scan it in Plex, then sync Librarian.",
       );
     case "metadata_conflict":
+      if (!hasMovieMatchConflict(row.evidence)) {
+        return result(
+          "Catalog IDs differ",
+          "Plex and Radarr list different catalog IDs",
+          "An ID difference alone doesn’t tell us the wrong movie was imported.",
+          identity.conflict,
+          "If Plex shows and plays the movie you expect, there’s nothing to fix.",
+        );
+      }
       return result(
         "Possible movie mismatch",
         "Plex and Radarr may have matched different movies",
@@ -130,11 +140,11 @@ export function findingPresentation(row: Row): FindingPresentation {
       );
     case "metadata_ids_missing":
       return result(
-        "Plex IDs incomplete",
-        "Movie found with incomplete Plex metadata",
+        "Catalog IDs unavailable",
+        "Plex has the file",
         identity.missing,
         `${identity.missing} The managed file path matches.`,
-        "Check the match in Plex, refresh or correct its metadata, then sync Librarian.",
+        "Plex can identify a movie using a different catalog. If the listing is correct, there’s nothing to fix.",
       );
     case "copy_unverified":
       return result(
@@ -170,14 +180,14 @@ export function findingPresentation(row: Row): FindingPresentation {
         "In Radarr’s queue",
         "Radarr has a pending queue entry",
         "Import pending. Radarr's queue may still change this movie.",
-        "No Plex match was found. A pending Radarr queue entry may still change the imported copy.",
+        "Librarian couldn’t identify this import in Plex. Radarr still has a queue entry for the movie.",
         "Check Radarr’s queue for progress or errors. Once imported, allow 24 hours before syncing Librarian.",
       );
     case "import_recent":
       return result(
         "Recently imported",
         "This import is less than 24 hours old",
-        "No Plex match yet. The import grace period is still active.",
+        "Librarian hasn’t verified this recent import in Plex yet.",
         "Librarian allows 24 hours after import before classifying an unmatched movie as missing.",
         "Sync Librarian after the grace period. No repair is indicated yet.",
       );
@@ -185,7 +195,7 @@ export function findingPresentation(row: Row): FindingPresentation {
       return result(
         "Import date unknown",
         "Radarr did not provide an import date",
-        "No Plex match yet. Radarr has no import date.",
+        "Librarian couldn’t verify the import in Plex. Radarr has no import date.",
         "Without an import date, Librarian cannot establish whether the 24-hour grace period has passed.",
         "Check the movie’s file and import history in Radarr. If the movie plays in Plex, no movie repair is needed.",
       );

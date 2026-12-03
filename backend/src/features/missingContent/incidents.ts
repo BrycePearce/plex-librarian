@@ -82,6 +82,7 @@ export function listIssues(
     library: '',
     includeDismissed: f.dismissed,
     hideSetupLimitations: true,
+    actionableMetadataOnly: !f.type,
   });
   const cte =
     `WITH mapped AS (SELECT arr_instance_id id, CASE WHEN count(*)=1 THEN min(library_key) END lib FROM arr_library_mappings WHERE server_id=? GROUP BY arr_instance_id),

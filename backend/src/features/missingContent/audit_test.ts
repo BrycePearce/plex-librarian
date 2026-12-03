@@ -136,6 +136,18 @@ Deno.test('complete independent scopes, metadata evidence and version matching',
   const filtered = await page('?library=hd&type=metadata');
   assertEquals(filtered.counts, { missing: 0, metadata: 2, version: 0, unable: 0 });
   assertEquals(filtered.total, 2);
+  assertEquals((await issues('?library=hd')).rows.filter((r) => r.type === 'metadata').length, 1);
+  withTransaction((db) =>
+    execute(
+      db,
+      `UPDATE missing_findings SET evidence=json_set(evidence,
+       '$.movie.imdb','tt123','$.matches[0].imdb',json('["tt123"]'))
+     WHERE library_key='hd' AND movie_id=2`,
+    )
+  );
+  assertEquals((await issues('?library=hd')).rows.filter((r) => r.type === 'metadata').length, 0);
+  assertEquals((await issues('?library=hd&type=metadata')).total, 2);
+  assertEquals((await page('?type=review&library=hd')).counts.metadata, 0);
   assertEquals(saved.rows.every((r) => !r.stale), true);
   assertEquals(JSON.stringify(saved).includes('secret'), false);
 });
@@ -371,7 +383,8 @@ Deno.test('review and unverified views filter before pagination and share scoped
   withTransaction((db) => {
     execute(
       db,
-      "UPDATE missing_findings SET type=CASE WHEN movie_id <= 60 THEN 'unable' ELSE 'metadata' END WHERE library_key='hd'",
+      `UPDATE missing_findings SET type=CASE WHEN movie_id <= 60 THEN 'unable' ELSE 'metadata' END,
+       evidence=json_set(evidence,'$.matches',json('[{"exact":true,"tmdb":["999"],"imdb":[],"ratingKey":"999","paths":[],"title":"Other movie"}]')) WHERE library_key='hd'`,
     );
   });
   const review = await page('?type=review&library=hd');

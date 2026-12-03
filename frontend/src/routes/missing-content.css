@@ -1194,7 +1194,9 @@
 }
 .missing-match-choice input { accent-color: var(--color-primary); }
 .missing-match-card:has(input:checked) { border-color: var(--color-primary); }
-.missing-match-status { padding: .75rem 1.5rem; font-size: .85rem; }
+.missing-playback-steps { display: grid; gap: .45rem; margin-top: .6rem; }
+.missing-playback-steps li { color: var(--missing-muted); font-size: .85rem; }
+.missing-playback-steps strong { color: var(--color-base-content); }
 .missing-match-card:has(.missing-match-choice) > div:last-child {
   display: flex;
   flex-direction: column;

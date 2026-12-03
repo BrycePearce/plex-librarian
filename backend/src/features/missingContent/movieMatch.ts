@@ -17,6 +17,7 @@ import {
   trustedPath,
 } from './model.ts';
 import { configuration, rows } from './store.ts';
+import { hasMovieMatchConflict } from '../../../../shared/missingContent.ts';
 
 type Evidence = MissingContentResponse['rows'][number]['evidence'];
 const router = new Hono<{ Variables: ActiveServerVariables }>();
@@ -82,13 +83,16 @@ router.post('/:operation', async (c) => {
   const match = evidence?.matches.length === 1 ? evidence.matches[0] : null;
   const instance = config.instances.find((i) => i.id === body.instance);
   if (
-    !entry || !expected || !match || !instance || !/^\d+$/.test(match.ratingKey) ||
-    !(['tmdb', 'imdb'] as const).some((kind) =>
-      expected[kind] && match[kind].length && !match[kind].includes(expected[kind]!)
-    ) || evidence?.auditedAt !== body.auditedAt ||
+    !entry || !evidence || !expected || !match || !instance || !/^\d+$/.test(match.ratingKey) ||
+    evidence.auditedAt !== body.auditedAt ||
     !config.mappings.some((m) => m.instance_id === body.instance && m.library_key === body.library)
   ) {
     return c.json(manual('The finding has changed. Sync Librarian and review it again.'));
+  }
+  if (!hasMovieMatchConflict(evidence)) {
+    return c.json(
+      manual('The saved identifiers do not establish that this file needs a new Plex match.'),
+    );
   }
   const key = JSON.stringify([server, match.ratingKey]);
   if (inFlight.has(key)) return c.json(manual('A match update is already in progress.'));
@@ -123,7 +127,7 @@ router.post('/:operation', async (c) => {
       movie.path !== expected.path || movie.year !== expected.year ||
       movie.title !== expected.title || !movie.year || !movie.imdb || !movie.tmdb ||
       movie.imdb !== expected.imdb || movie.tmdb !== expected.tmdb ||
-      !item || !ownsFile(item)
+      !item || String(item.librarySectionID) !== body.library
     ) {
       return c.json(
         manual(
@@ -131,7 +135,8 @@ router.post('/:operation', async (c) => {
         ),
       );
     }
-    if (matchesRadarr(item, movie)) {
+    const verifiedFile = ownsFile(item);
+    if (verifiedFile && matchesRadarr(item, movie)) {
       return c.json(
         {
           status: 'matched',
@@ -147,6 +152,15 @@ router.post('/:operation', async (c) => {
     ) {
       return c.json(
         manual('The Plex entry changed since the audit. Sync Librarian before correcting it.'),
+      );
+    }
+    if (!verifiedFile) {
+      return c.json(
+        {
+          status: 'manual',
+          reason: 'file_unverified',
+          message: 'Librarian couldn’t verify that Plex and Radarr point to the same file.',
+        } satisfies MovieMatchReview,
       );
     }
     const candidates = (await plex.movieMatchCandidates(movie.imdb, movie.title, movie.year))

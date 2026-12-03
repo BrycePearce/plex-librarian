@@ -47,6 +47,9 @@ export function MovieMatchResolution({ issue, server, source, busy, feedback, di
     : result && result.status !== "ready"
     ? result.message
     : "The match couldn’t be verified. Check the movie and file in Radarr.";
+  const match = issue.movie.evidence.matches[0];
+  const checkPlayback = manual && result?.status === "manual" &&
+    result.reason === "file_unverified" && !!match;
   return (
     <>
       <FindingDetails
@@ -54,8 +57,31 @@ export function MovieMatchResolution({ issue, server, source, busy, feedback, di
         resolution
         selected={selected}
         choose={ready && !waiting ? choose : undefined}
+        compactComparison={checkPlayback && match.title.trim().toLowerCase() ===
+            issue.movie.evidence.movie.title.trim().toLowerCase()}
+        nextStep={
+          <div className="missing-next-step" role="status">
+            <h3>
+              {checkPlayback ? "Play the movie in Plex, then check its listing" : "Next step"}
+            </h3>
+            {checkPlayback
+              ? (
+                <ul className="missing-playback-steps">
+                  <li>
+                    <strong>Everything looks right?</strong> Dismiss this issue.
+                  </li>
+                  <li>
+                    <strong>Right film, wrong listing?</strong> Use <b>Fix Match</b> in Plex.
+                  </li>
+                  <li>
+                    <strong>Wrong film plays?</strong> Check the imported file in Radarr.
+                  </li>
+                </ul>
+              )
+              : <p>{message}</p>}
+          </div>
+        }
       />
-      <p role="status" className="missing-match-status">{message}</p>
       {feedback}
       <footer className="incident-dialog-actions">
         <button
@@ -80,11 +106,13 @@ export function MovieMatchResolution({ issue, server, source, busy, feedback, di
         {manual && (
           <a
             className="btn btn-sm btn-primary"
-            href={movieManagerHref(issue.movie)}
+            href={checkPlayback
+              ? `/api/tools/missing-content/plex/${encodeURIComponent(match.ratingKey)}`
+              : movieManagerHref(issue.movie)}
             target="_blank"
             rel="noreferrer"
           >
-            Open in Radarr <ArrowUpRight aria-hidden="true" />
+            {checkPlayback ? "Open in Plex" : "Open in Radarr"} <ArrowUpRight aria-hidden="true" />
           </a>
         )}
         {enabled && !manual && !ready && !waiting && (

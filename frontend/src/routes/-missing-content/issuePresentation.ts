@@ -11,7 +11,7 @@ export function issuePresentation(row: Issue, library: string) {
   if ("movie" in row) {
     return {
       summary: row.type === "missing"
-        ? `Radarr has a file. Plex didn’t find the movie in ${library}.`
+        ? `Plex doesn’t list Radarr’s copy in ${library}.`
         : findingPresentation(row.movie).summary,
       action: "See what to check",
     };

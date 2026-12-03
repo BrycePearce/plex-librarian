@@ -170,9 +170,9 @@ Deno.test('explicit Plex repair rechecks file and candidate, rejects an old prev
   const match = {
     ratingKey: '22',
     title: 'Wrong Movie',
-    tmdb: ['123'],
+    tmdb: ['456'],
     imdb: ['tt456'],
-    exact: false,
+    exact: true,
   };
   withTransaction((db) => {
     db.exec(
@@ -238,7 +238,7 @@ Deno.test('explicit Plex repair rechecks file and candidate, rejects an old prev
             ...(applied ? {} : {
               title: match.title,
               guid: 'plex://movie/wrong',
-              Guid: [{ id: 'imdb://tt456' }, { id: 'tmdb://123' }],
+              Guid: [{ id: 'imdb://tt456' }, { id: 'tmdb://456' }],
             }),
             librarySectionID: 'hd',
             ratingKey: '22',
@@ -277,12 +277,24 @@ Deno.test('explicit Plex repair rechecks file and candidate, rejects an old prev
     assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
     radarrImdb = movie.imdb;
     path = '/plex/other.mkv';
-    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
+    const handoff = await call('apply', plan.fingerprint);
+    assertEquals(handoff.status, 'manual');
+    assertEquals(handoff.reason, 'file_unverified');
     path = '/plex/movie.mkv';
     assertEquals((await call('apply', 'old')).status, 'manual');
     assertEquals(writes, 0);
     assertEquals((await call('apply', plan.fingerprint)).status, 'matched');
     assertEquals((await call('apply', plan.fingerprint)).status, 'matched');
+    assertEquals(writes, 1);
+    withTransaction((db) =>
+      execute(
+        db,
+        'UPDATE missing_findings SET evidence=? WHERE movie_id=7',
+        JSON.stringify({ movie, matches: [{ ...match, tmdb: ['123'] }], auditedAt: 1 }),
+      )
+    );
+    assertEquals((await call('review')).status, 'manual');
+    assertEquals((await call('apply', plan.fingerprint)).status, 'manual');
     assertEquals(writes, 1);
   } finally {
     globalThis.fetch = original;

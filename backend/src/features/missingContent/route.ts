@@ -76,6 +76,13 @@ router.get('/', (c) => {
           (type === 'inconclusive' && ['version', 'unable'].includes(kind)))
       ) counts[kind] = 0;
     }
+    if (type === 'review') {
+      counts.metadata = rows<{ n: number }>(
+        db,
+        `SELECT count(*) n FROM missing_findings f WHERE ${where} AND f.type='metadata'`,
+        ...args,
+      )[0].n;
+    }
     const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
     const findings = rows<
       {
