@@ -12,6 +12,7 @@ import {
   Menu,
   ScanLine,
   Settings,
+  ShieldCheck,
   Users,
   X,
 } from "lucide-react";
@@ -36,12 +37,16 @@ const navGroups = [
   },
   {
     label: "Tools",
-    items: [{
-      label: "Episode Gaps",
-      to: "/tools/episode-gaps",
-      icon: ScanLine,
-      search: { status: "gaps", sort: "missingCount", order: "desc", offset: 0 },
-    }, { label: "Missing Content", to: "/tools/missing-content", icon: FileQuestion }],
+    items: [
+      {
+        label: "Episode Gaps",
+        to: "/tools/episode-gaps",
+        icon: ScanLine,
+        search: { status: "gaps", sort: "missingCount", order: "desc", offset: 0 },
+      },
+      { label: "Missing Content", to: "/tools/missing-content", icon: FileQuestion },
+      { label: "Account Sharing", to: "/tools/account-sharing", icon: ShieldCheck },
+    ],
   },
   {
     label: "Manage",

@@ -176,6 +176,7 @@ router.get('/', async (c) => {
       .from(settings).where(eq(settings.id, 1)).limit(1);
     return c.json(
       {
+        sharingCoverage: 'empty',
         usersSyncedAt: null,
         historyComplete: false,
         requestFollowThroughAvailable: false,
@@ -397,6 +398,11 @@ router.get('/', async (c) => {
       offset,
       total,
       monitor: getSessionMonitorHealth(),
+      sharingCoverage: assessedUsers.length === 0
+        ? 'empty'
+        : assessedUsers.some((user) => user.sharingRisk.riskLevel === 'insufficient_data')
+        ? 'limited'
+        : 'complete',
       users: page,
     } satisfies UsersResponse,
   );

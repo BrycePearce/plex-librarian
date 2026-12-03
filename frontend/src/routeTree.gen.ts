@@ -19,6 +19,7 @@ import { Route as SetupRouteImport } from './routes/setup.tsx'
 import { Route as UsersRouteImport } from './routes/users.tsx'
 import { Route as DeletionOperationsIdRouteImport } from './routes/deletion-operations.$id.tsx'
 import { Route as SettingsSonarrRadarrRouteImport } from './routes/settings.sonarr-radarr.tsx'
+import { Route as ToolsAccountSharingRouteImport } from './routes/tools.account-sharing.tsx'
 import { Route as ToolsEpisodeGapsRouteImport } from './routes/tools.episode-gaps.tsx'
 import { Route as ToolsMissingContentRouteImport } from './routes/tools.missing-content.tsx'
 import { Route as LibrariesKeyStaleRouteImport } from './routes/libraries.$key.stale.tsx'
@@ -73,6 +74,11 @@ const SettingsSonarrRadarrRoute = SettingsSonarrRadarrRouteImport.update({
   path: '/sonarr-radarr',
   getParentRoute: () => SettingsRoute,
 } as any)
+const ToolsAccountSharingRoute = ToolsAccountSharingRouteImport.update({
+  id: '/tools/account-sharing',
+  path: '/tools/account-sharing',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ToolsEpisodeGapsRoute = ToolsEpisodeGapsRouteImport.update({
   id: '/tools/episode-gaps',
   path: '/tools/episode-gaps',
@@ -100,6 +106,7 @@ export interface FileRoutesByFullPath {
   '/users': typeof UsersRoute
   '/deletion-operations/$id': typeof DeletionOperationsIdRoute
   '/settings/sonarr-radarr': typeof SettingsSonarrRadarrRoute
+  '/tools/account-sharing': typeof ToolsAccountSharingRoute
   '/tools/episode-gaps': typeof ToolsEpisodeGapsRoute
   '/tools/missing-content': typeof ToolsMissingContentRoute
   '/libraries/$key/stale': typeof LibrariesKeyStaleRoute
@@ -115,6 +122,7 @@ export interface FileRoutesByTo {
   '/users': typeof UsersRoute
   '/deletion-operations/$id': typeof DeletionOperationsIdRoute
   '/settings/sonarr-radarr': typeof SettingsSonarrRadarrRoute
+  '/tools/account-sharing': typeof ToolsAccountSharingRoute
   '/tools/episode-gaps': typeof ToolsEpisodeGapsRoute
   '/tools/missing-content': typeof ToolsMissingContentRoute
   '/libraries/$key/stale': typeof LibrariesKeyStaleRoute
@@ -131,6 +139,7 @@ export interface FileRoutesById {
   '/users': typeof UsersRoute
   '/deletion-operations/$id': typeof DeletionOperationsIdRoute
   '/settings/sonarr-radarr': typeof SettingsSonarrRadarrRoute
+  '/tools/account-sharing': typeof ToolsAccountSharingRoute
   '/tools/episode-gaps': typeof ToolsEpisodeGapsRoute
   '/tools/missing-content': typeof ToolsMissingContentRoute
   '/libraries/$key/stale': typeof LibrariesKeyStaleRoute
@@ -148,6 +157,7 @@ export interface FileRouteTypes {
     | '/users'
     | '/deletion-operations/$id'
     | '/settings/sonarr-radarr'
+    | '/tools/account-sharing'
     | '/tools/episode-gaps'
     | '/tools/missing-content'
     | '/libraries/$key/stale'
@@ -163,6 +173,7 @@ export interface FileRouteTypes {
     | '/users'
     | '/deletion-operations/$id'
     | '/settings/sonarr-radarr'
+    | '/tools/account-sharing'
     | '/tools/episode-gaps'
     | '/tools/missing-content'
     | '/libraries/$key/stale'
@@ -178,6 +189,7 @@ export interface FileRouteTypes {
     | '/users'
     | '/deletion-operations/$id'
     | '/settings/sonarr-radarr'
+    | '/tools/account-sharing'
     | '/tools/episode-gaps'
     | '/tools/missing-content'
     | '/libraries/$key/stale'
@@ -193,6 +205,7 @@ export interface RootRouteChildren {
   SetupRoute: typeof SetupRoute
   UsersRoute: typeof UsersRoute
   DeletionOperationsIdRoute: typeof DeletionOperationsIdRoute
+  ToolsAccountSharingRoute: typeof ToolsAccountSharingRoute
   ToolsEpisodeGapsRoute: typeof ToolsEpisodeGapsRoute
   ToolsMissingContentRoute: typeof ToolsMissingContentRoute
   LibrariesKeyStaleRoute: typeof LibrariesKeyStaleRoute
@@ -270,6 +283,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsSonarrRadarrRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/tools/account-sharing': {
+      id: '/tools/account-sharing'
+      path: '/tools/account-sharing'
+      fullPath: '/tools/account-sharing'
+      preLoaderRoute: typeof ToolsAccountSharingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/tools/episode-gaps': {
       id: '/tools/episode-gaps'
       path: '/tools/episode-gaps'
@@ -316,6 +336,7 @@ const rootRouteChildren: RootRouteChildren = {
   SetupRoute: SetupRoute,
   UsersRoute: UsersRoute,
   DeletionOperationsIdRoute: DeletionOperationsIdRoute,
+  ToolsAccountSharingRoute: ToolsAccountSharingRoute,
   ToolsEpisodeGapsRoute: ToolsEpisodeGapsRoute,
   ToolsMissingContentRoute: ToolsMissingContentRoute,
   LibrariesKeyStaleRoute: LibrariesKeyStaleRoute,

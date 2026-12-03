@@ -20,7 +20,7 @@ import "./sharingRiskTrend.css";
 
 type Assessment = PlexUser["sharingRisk"];
 type MonitorStatus = "starting" | "connected" | "polling" | "disconnected";
-const presentation = {
+export const sharingRiskPresentation = {
   insufficient_data: {
     label: "Limited data",
     badge: "badge-ghost",
@@ -144,7 +144,7 @@ export function SharingRiskDetailsDialog({ dialogRef, user, monitorStatus, onClo
 }
 
 function Score({ assessment }: { assessment: Assessment }) {
-  const style = presentation[assessment.riskLevel];
+  const style = sharingRiskPresentation[assessment.riskLevel];
   const Icon = style.icon;
   return (
     <div className="rounded-xl border border-base-300 bg-base-200/55 p-4">
@@ -289,7 +289,7 @@ function TrendPanel(
         <Summary
           label="Current"
           value={current.assessment!.riskScore}
-          detail={presentation[current.assessment!.riskLevel].label}
+          detail={sharingRiskPresentation[current.assessment!.riskLevel].label}
         />
         <Summary label="Peak" value={peak.assessment!.riskScore} detail={month(peak.periodEnd)} />
         <Summary
@@ -440,9 +440,11 @@ function TrendChart({ points }: { points: SharingRiskTrendPoint[] }) {
           </div>
           <div className="flex items-center gap-2">
             <span
-              className={`badge badge-outline ${presentation[chosen.assessment.riskLevel].badge}`}
+              className={`badge badge-outline ${
+                sharingRiskPresentation[chosen.assessment.riskLevel].badge
+              }`}
             >
-              {presentation[chosen.assessment.riskLevel].label}
+              {sharingRiskPresentation[chosen.assessment.riskLevel].label}
             </span>
             <span className="text-xl font-semibold">{chosen.assessment.riskScore}</span>
             <span className="text-xs text-base-content/35">/100</span>

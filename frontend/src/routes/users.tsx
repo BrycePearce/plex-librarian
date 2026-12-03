@@ -1,5 +1,5 @@
 import { createFileRoute, stripSearchParams } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Activity, AlertTriangle, UserCheck, Users } from "lucide-react";
 import { api } from "../lib/api.ts";
@@ -22,7 +22,7 @@ import { requireAuth } from "../lib/requireAuth.ts";
 import { CollectionToolbar, PageHeader } from "../components/Workspace.tsx";
 import { ExpandableSearch } from "../components/ExpandableSearch.tsx";
 import { normalizeSearchQuery } from "@shared/search";
-import { useAnySyncStatus } from "../lib/useLibrarySync.tsx";
+import { useUsersList } from "./-users/useUsersList.ts";
 import { SyncDataNotice } from "../components/SyncDataNotice.tsx";
 
 const PAGE_SIZE = 100;
@@ -101,7 +101,6 @@ function UsersPage() {
   };
   const navigate = Route.useNavigate();
   const qc = useQueryClient();
-  const { isSyncing, isSyncStatusLoading } = useAnySyncStatus();
 
   const [offset, setOffset] = useState(0);
 
@@ -122,44 +121,12 @@ function UsersPage() {
     setSort(sort);
   }
 
-  const usersQueryKey = queryKeys.users.list({ ...search, offset });
-  // Keep the last settled directory snapshot throughout a sync. Per-library completion
-  // invalidations otherwise expose progressively recomputed risk and follow-through
-  // assessments before the whole run has finished. A first visit during a sync may
-  // fetch once so the access directory is still useful; volatile cells are masked below.
-  const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
-    queryKey: usersQueryKey,
-    queryFn: () => api.users.list({ ...search, limit: PAGE_SIZE, offset }),
-    placeholderData: (prev) => prev,
-    enabled: (query) => !isSyncing || query.state.data === undefined,
-    refetchInterval: isSyncing ? false : 30_000,
+  const { query, isSyncing, isSyncStatusLoading, syncRefreshing } = useUsersList({
+    ...search,
+    offset,
+    limit: PAGE_SIZE,
   });
-
-  // Sync history can report completion one render before the invalidated Users query
-  // enters its fetching state. During that handoff `data` is still the deliberately
-  // retained mid-sync snapshot (historyComplete=false), which used to flash the yellow
-  // incomplete-history warning for a frame. Treat the falling sync edge as refreshing
-  // immediately, then keep that guard up until an authoritative Users response settles.
-  const syncWasRunning = useRef(isSyncing);
-  const syncJustFinished = syncWasRunning.current && !isSyncing;
-  const [isSyncRefreshSettling, setIsSyncRefreshSettling] = useState(false);
-  useEffect(() => {
-    if (isSyncing) {
-      syncWasRunning.current = true;
-      return;
-    }
-    if (!syncWasRunning.current) return;
-
-    syncWasRunning.current = false;
-    setIsSyncRefreshSettling(true);
-    let cancelled = false;
-    void refetch().finally(() => {
-      if (!cancelled) setIsSyncRefreshSettling(false);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isSyncing, refetch]);
+  const { data, isLoading, isFetching, isError, error, refetch } = query;
 
   const [reviewUser, setReviewUser] = useState<PlexUser | null>(null);
   const [riskDetailsUser, setRiskDetailsUser] = useState<PlexUser | null>(null);
@@ -268,7 +235,7 @@ function UsersPage() {
         <HistorySyncWarning
           historySyncedAt={data.historyComplete ? data.usersSyncedAt : null}
           isSyncStatusLoading={isSyncStatusLoading}
-          isDataRefreshing={isFetching || syncJustFinished || isSyncRefreshSettling}
+          isDataRefreshing={isFetching || syncRefreshing}
           warningMessage={data.usersSyncedAt === null
             ? "The user roster hasn't synced yet — this list may be incomplete or stale. Run a sync to populate it."
             : (

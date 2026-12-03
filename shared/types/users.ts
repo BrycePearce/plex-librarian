@@ -131,6 +131,8 @@ export type UsersRiskFilter = 'all' | 'attention' | SharingRiskLevel;
 export type UsersSortKey = 'username' | 'lastViewedAt' | 'sharingRisk';
 
 export interface UsersResponse {
+  // Coverage of matching accounts before risk filtering and pagination.
+  sharingCoverage: 'empty' | 'limited' | 'complete';
   usersSyncedAt: number | null;
   historyComplete: boolean;
   requestFollowThroughAvailable: boolean;
