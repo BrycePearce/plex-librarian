@@ -150,6 +150,7 @@ export function listIssues(
       ...args,
     )[0]
     : undefined;
+  const tvLibraries = tvLibraryByManager(db, server);
   const result: Issue[] = page.map((r) => {
     const base = {
       instanceId: r.instanceId,
@@ -231,6 +232,7 @@ export function listIssues(
         : {}),
       ...(show_lookup && !r.stale ? { showLookup: JSON.parse(show_lookup) } : {}),
       type: 'queue',
+      ...(tvLibraries.get(m.id) === null && members > 0 ? { sharedTvLibraries: true } : {}),
       service,
       release: r.title,
       warning,
@@ -296,8 +298,8 @@ export function listIssues(
         : 'Queue has not been checked.',
     });
   }
-  const tvLimitations: string[] = [];
-  for (const [instance, library] of tvLibraryByManager(db, server)) {
+  for (const [instance, library] of tvLibraries) {
+    if (library === null) continue;
     if (
       !rows(
         db,
@@ -306,13 +308,6 @@ export function listIssues(
       ).length
     ) continue;
     const label = instances.find((i) => i.id === instance)!.name;
-    if (library === null) {
-      tvLimitations.push(
-        label +
-          ' maps to multiple TV libraries. Episode availability is unverified for its queued releases.',
-      );
-      continue;
-    }
     const c =
       rows<{ checked: number | null; complete: number; reason: string; fingerprint: string }>(
         db,
@@ -357,20 +352,9 @@ export function listIssues(
       m.id,
     ).length
   ).map((m) => m.name + ' has no assigned Plex library. Its queue can still be checked.');
-  for (const map of config.mappings) {
-    if (
-      !config.arrRoots.some((r) => r.instance_id === map.instance_id) ||
-      !config.plexRoots.some((r) => r.library_key === map.library_key)
-    ) {
-      limitations.push(
-        'Exact movie file comparison is unavailable for ' + map.library_key +
-          '. Configure trusted path mappings to compare copies.',
-      );
-    }
-  }
   return {
     server,
-    limitations: [...limitations, ...tvLimitations],
+    limitations,
     rows: result,
     total,
     ...counts,

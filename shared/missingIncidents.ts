@@ -27,6 +27,7 @@ export interface QueueIssue extends Base {
   seriesUrl?: string;
   instruction: string;
   diagnosis: string;
+  sharedTvLibraries?: boolean;
   showLookup?: {
     status: 'found' | 'ambiguous' | 'unmatched';
     stale?: boolean;

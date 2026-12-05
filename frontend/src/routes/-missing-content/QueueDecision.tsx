@@ -91,6 +91,12 @@ export function QueueDecision({ row, library, onHandoff, review }: {
               <h3>{row.service} download</h3>
               <code>{row.release}</code>
               <p>{row.diagnosis}</p>
+              {row.sharedTvLibraries && (
+                <p>
+                  Sonarr manages several Plex libraries, so Librarian couldn’t verify which episodes
+                  from this release are in Plex.
+                </p>
+              )}
               {review && row.warning && !row.diagnosis.includes(row.warning) && <p>{row.warning}
               </p>}
             </section>

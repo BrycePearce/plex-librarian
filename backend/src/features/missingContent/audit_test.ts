@@ -451,6 +451,7 @@ Deno.test('shared Sonarr mapping does not offer library retries after a scoped s
   );
   withTransaction((db) =>
     db.exec(`
+    DELETE FROM arr_path_mappings WHERE arr_instance_id=1;
     INSERT INTO libraries(server_id,key,title,type,synced_at) VALUES(1,'anime','Anime','show',1);
     INSERT INTO arr_library_mappings(server_id,library_key,arr_instance_id) VALUES(1,'anime',3);
     INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,reason)
@@ -470,10 +471,8 @@ Deno.test('shared Sonarr mapping does not offer library retries after a scoped s
     assertEquals(page.coverage.filter((c) => c.instanceId === 3).map((c) => [c.kind, c.complete]), [
       ['queue', true],
     ]);
-    assertEquals(
-      page.limitations?.filter((note) => note.includes('multiple TV libraries')).length,
-      1,
-    );
+    assertEquals(page.limitations, []);
+    assertEquals(page.rows[0]?.type === 'queue' && page.rows[0].sharedTvLibraries, true);
     assertEquals(page.rows[0]?.libraryKey, '');
     assertEquals(
       withTransaction((db) => rows(db, 'SELECT DISTINCT fingerprint FROM missing_tv_scopes')),
