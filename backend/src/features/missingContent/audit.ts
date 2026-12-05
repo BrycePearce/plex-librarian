@@ -5,7 +5,7 @@ import {
   trackedPack,
   type TrackedSeries,
   tvFingerprint,
-  tvMappings,
+  tvLibraryByManager,
 } from './tv.ts';
 import { ArrClient } from '../../integrations/arr/client.ts';
 import { beginQueue, checkQueue, managers } from './queue.ts';
@@ -44,8 +44,10 @@ export async function withMissingAudit<T>(
   const complete = new Set<string>();
   const invalid = new Set<string>();
   const generations = new Map(queueManagers.map((m) => [m.id, beginQueue(serverId, m)]));
-  const mappings = withTransaction((db) => tvMappings(db, serverId));
-  const tvScopes = mappings.filter((m) => libraryKey === null || libraryKey === m.library);
+  const tvLibraries = withTransaction((db) => tvLibraryByManager(db, serverId));
+  const tvScopes = [...tvLibraries].filter(([, library]) =>
+    library && (libraryKey === null || libraryKey === library)
+  );
   const tvHash = withTransaction((db) => tvFingerprint(db, serverId, config.fingerprint));
   const tvDone = new Set<string>();
   const lookupShows = libraryKey === null && queueManagers.some((m) => m.type === 'sonarr');
@@ -75,12 +77,18 @@ export async function withMissingAudit<T>(
         serverId,
       );
     }
-    for (const m of tvScopes) {
+    // A later switch back to a single library must not revive pre-remapping coverage.
+    for (const manager of queueManagers) {
+      if (tvLibraries.get(manager.id) === null) {
+        execute(db, 'DELETE FROM missing_tv_scopes WHERE instance=?', manager.id);
+      }
+    }
+    for (const [instance, library] of tvScopes) {
       execute(
         db,
         `INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,reason) VALUES(?,?,?,?,0,'Plex or manager coverage incomplete.') ON CONFLICT(instance,library) DO UPDATE SET sync=excluded.sync,fingerprint=excluded.fingerprint,complete=0,reason=excluded.reason`,
-        m.instance,
-        m.library,
+        instance,
+        library,
         syncId,
         tvHash,
       );
@@ -245,12 +253,11 @@ export async function withMissingAudit<T>(
               );
             }
           }
-          const assigned = mappings.filter((m) => m.instance === instance.id);
+          const library = tvLibraries.get(instance.id);
           if (
-            syncCompleted && identityOK && queue.complete && assigned.length === 1 &&
-            tvDone.has(assigned[0].library) && generationCurrent()
+            syncCompleted && identityOK && queue.complete && library &&
+            tvDone.has(library) && generationCurrent()
           ) {
-            const library = assigned[0].library;
             try {
               const ids = withTransaction((db) =>
                 rows<{ series: number }>(

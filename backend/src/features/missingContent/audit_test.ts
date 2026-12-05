@@ -437,6 +437,64 @@ const warning = (id: number, downloadId: string, title: string, seriesId: number
   status: 'completed',
   statusMessages: [{ title: 'Title mismatch', messages: ['Matched by grab history.'] }],
 });
+Deno.test('shared Sonarr mapping does not offer library retries after a scoped sync', async () => {
+  reset();
+  connectSonarr(true);
+  const { tvFingerprint } = await import('./tv.ts');
+  const { configuration } = await import('./store.ts');
+  withTransaction((db) =>
+    execute(
+      db,
+      "INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,reason) VALUES(3,'tv',1,?,1,'')",
+      tvFingerprint(db, 1, configuration(db, 1).fingerprint),
+    )
+  );
+  withTransaction((db) =>
+    db.exec(`
+    INSERT INTO libraries(server_id,key,title,type,synced_at) VALUES(1,'anime','Anime','show',1);
+    INSERT INTO arr_library_mappings(server_id,library_key,arr_instance_id) VALUES(1,'anime',3);
+    INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,reason)
+      VALUES(3,'anime',1,'old',0,'Plex or manager coverage incomplete.');
+  `)
+  );
+  // A manager with no relevant releases needs neither a catalog retry nor a limitation.
+  const idle = await issues();
+  assertEquals(idle.limitations?.some((note) => note.includes('multiple TV libraries')), false);
+  assertEquals(idle.coverage.some((c) => c.instanceId === 3 && c.kind === 'catalog'), false);
+  for (const scope of ['tv', 'anime', undefined]) {
+    const calls = await audit({ scope, queue: [warning(1, 'pack', 'Example.S01')] });
+    assertEquals(calls.filter((call) => call.startsWith('sonarr.invalid')), [
+      'sonarr.invalid/base/api/v3/queue',
+    ]);
+    const page = await issues('?instance=3');
+    assertEquals(page.coverage.filter((c) => c.instanceId === 3).map((c) => [c.kind, c.complete]), [
+      ['queue', true],
+    ]);
+    assertEquals(
+      page.limitations?.filter((note) => note.includes('multiple TV libraries')).length,
+      1,
+    );
+    assertEquals(page.rows[0]?.libraryKey, '');
+    assertEquals(
+      withTransaction((db) => rows(db, 'SELECT DISTINCT fingerprint FROM missing_tv_scopes')),
+      [],
+    );
+  }
+  await audit({ scope: 'tv', fail: 'sonarr.invalid' });
+  assertEquals(
+    (await issues()).coverage.find((c) => c.instanceId === 3 && c.kind === 'queue')?.complete,
+    false,
+  );
+  withTransaction((db) =>
+    db.exec("DELETE FROM arr_library_mappings WHERE arr_instance_id=3 AND library_key='anime'")
+  );
+  const remapped = await issues('?instance=3');
+  assertEquals(remapped.limitations?.some((note) => note.includes('multiple TV libraries')), false);
+  assertEquals(
+    remapped.coverage.find((c) => c.instanceId === 3 && c.libraryKey === 'tv')?.complete,
+    false,
+  );
+});
 Deno.test('unified incidents group across pages, count distinct members, isolate generations and retain failed coverage', async () => {
   reset();
   connectSonarr();

@@ -14,6 +14,14 @@ export function tvMappings(db: SqliteClient, server: number) {
     server,
   );
 }
+// Episode verification can assign a tracked release only when its manager maps to one TV library.
+export function tvLibraryByManager(db: SqliteClient, server: number) {
+  const libraries = new Map<number, string | null>();
+  for (const { instance, library } of tvMappings(db, server)) {
+    libraries.set(instance, libraries.has(instance) ? null : library);
+  }
+  return libraries;
+}
 export function tvFingerprint(db: SqliteClient, server: number, movieFingerprint: string) {
   return createHash('sha256').update(
     JSON.stringify([

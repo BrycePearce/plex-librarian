@@ -1,5 +1,5 @@
 import { normalizeArrUrl } from '../../integrations/arr/client.ts';
-import { trackedPack, tvFingerprint, tvMappings } from './tv.ts';
+import { trackedPack, tvFingerprint, tvLibraryByManager } from './tv.ts';
 import { Hono } from 'hono';
 import { type SqliteClient, withTransaction } from '../../db/index.ts';
 import { type ActiveServerVariables } from '../../middleware/activeServer.ts';
@@ -296,26 +296,35 @@ export function listIssues(
         : 'Queue has not been checked.',
     });
   }
-  for (const map of tvMappings(db, server)) {
+  const tvLimitations: string[] = [];
+  for (const [instance, library] of tvLibraryByManager(db, server)) {
     if (
       !rows(
         db,
         `SELECT 1 FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} LIMIT 1`,
-        map.instance,
+        instance,
       ).length
     ) continue;
+    const label = instances.find((i) => i.id === instance)!.name;
+    if (library === null) {
+      tvLimitations.push(
+        label +
+          ' maps to multiple TV libraries. Episode availability is unverified for its queued releases.',
+      );
+      continue;
+    }
     const c =
       rows<{ checked: number | null; complete: number; reason: string; fingerprint: string }>(
         db,
         'SELECT * FROM missing_tv_scopes WHERE instance=? AND library=?',
-        map.instance,
-        map.library,
+        instance,
+        library,
       )[0];
     coverage.push({
-      instanceId: map.instance,
-      label: instances.find((i) => i.id === map.instance)!.name,
+      instanceId: instance,
+      label,
       kind: 'catalog',
-      libraryKey: map.library,
+      libraryKey: library,
       complete: !!c?.complete && c.fingerprint === tvHash,
       checked: c?.checked ?? null,
       reason: c?.reason || 'Run a library sync for episode verification.',
@@ -361,7 +370,7 @@ export function listIssues(
   }
   return {
     server,
-    limitations,
+    limitations: [...limitations, ...tvLimitations],
     rows: result,
     total,
     ...counts,
