@@ -1,4 +1,4 @@
-import { copyText } from "../../lib/copyText.ts";
+import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { QueueIssue } from "../../../../shared/missingIncidents.ts";
 import { issuePresentation } from "./issuePresentation.ts";
@@ -25,11 +25,10 @@ function episodeRanges(episodes: string[]) {
   return ranges.join(", ");
 }
 
-export function QueueDecision({ row, library, busy, run, onHandoff }: {
+export function QueueDecision({ row, library, onHandoff, review }: {
   row: QueueIssue;
   library: string;
-  busy: boolean;
-  run: (message: string, work: () => Promise<string>) => void;
+  review?: ReactNode;
   onHandoff: () => void;
 }) {
   const { progress } = row;
@@ -41,64 +40,44 @@ export function QueueDecision({ row, library, busy, run, onHandoff }: {
     <div className="missing-evidence missing-detail">
       <div className="missing-next-step">
         {row.showLookup && !row.stale && <p>{view.summary}</p>}
-        {guided && !row.members && !row.showLookup && (
+        {guided && !row.searchEpisode && !review && (
+          <section className="queue-warning">
+            <h3>
+              {titleMismatch ? view.summary.replace(/\.$/, "") : "Import blocked in " + row.service}
+            </h3>
+            <p>{row.warning || row.diagnosis}</p>
+          </section>
+        )}
+        {review}
+        {(!review || !guided || row.searchEpisode || view.action === "Open in Plex") && (
           <>
-            <h3>Why this download is stuck</h3>
+            <h3>Next step</h3>
             <p>
-              {row.service} needs to know {row.service === "Sonarr"
-                ? "which show these files belong to"
-                : "which movie this file belongs to"}{" "}
-              before it can add the download to your library for Plex to find.
+              {row.stale
+                ? "Refresh the saved check before acting on this release."
+                : view.action === "Open in Plex"
+                ? "Check which episodes are available in Plex before importing this release."
+                : guided
+                ? row.instruction
+                : view.summary}
             </p>
           </>
         )}
-        <h3>{titleMismatch ? view.summary.replace(/\.$/, "") : "Next step"}</h3>
-        {titleMismatch && (
-          <p className="missing-import-reason">
-            Sonarr couldn’t match the download title to the show, so it didn’t add these files to
-            your library for Plex to find.
-          </p>
-        )}
-        <p>
-          {row.stale
-            ? "Refresh the saved check before acting on this release."
-            : view.action === "Open in Plex"
-            ? "Open the show in Plex to see which episodes are there. If any are missing, use Manual Import in the Sonarr queue to add this download."
-            : guided
-            ? row.instruction
-            : view.summary}
-        </p>
         {!row.stale && !guided && (!row.catalog || row.catalog.missing.length > 0) &&
           !!progress?.waiting.length && (
           <p>In Plex, run Scan Library Files on {library}, then check again.</p>
         )}
-        {guided && (
+        {guided && view.action === "Open in Plex" && (
           <div className="incident-handoff">
-            {view.action === "Open in Plex" && (
-              <a
-                className="btn btn-sm btn-ghost"
-                href={row.managerUrl}
-                onClick={onHandoff}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open Sonarr queue ↗
-              </a>
-            )}
-            <button
-              type="button"
+            <a
               className="btn btn-sm btn-ghost"
-              disabled={busy}
-              onClick={(event) => {
-                const trigger = event.currentTarget;
-                return run("Copying…", async () => {
-                  await copyText(row.release, trigger);
-                  return "Release name copied.";
-                });
-              }}
+              href={row.managerUrl}
+              onClick={onHandoff}
+              target="_blank"
+              rel="noreferrer"
             >
-              Copy release name
-            </button>
+              Open Sonarr queue ↗
+            </a>
           </div>
         )}
       </div>
@@ -112,14 +91,8 @@ export function QueueDecision({ row, library, busy, run, onHandoff }: {
               <h3>{row.service} download</h3>
               <code>{row.release}</code>
               <p>{row.diagnosis}</p>
-              {row.warning && (
-                <dl>
-                  <div>
-                    <dt>Queue warning</dt>
-                    <dd>{row.warning}</dd>
-                  </div>
-                </dl>
-              )}
+              {review && row.warning && !row.diagnosis.includes(row.warning) && <p>{row.warning}
+              </p>}
             </section>
             {(progress || row.catalog) && (
               <section>

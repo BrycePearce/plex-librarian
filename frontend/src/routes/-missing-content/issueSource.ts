@@ -4,8 +4,15 @@ import type {
   IssueFilters,
   IssuePage,
   MovieIssue,
+  QueueImportReview,
+  QueueIssue,
 } from "../../../../shared/missingIncidents.ts";
 export interface IssueSource {
+  queueImport?: (
+    server: number,
+    issue: QueueIssue,
+    fingerprint?: string,
+  ) => Promise<QueueImportReview>;
   movieMatch?: (
     server: number,
     issue: MovieIssue,

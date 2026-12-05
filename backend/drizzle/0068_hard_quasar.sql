@@ -1,0 +1,1 @@
+ALTER TABLE `missing_queue_incidents` ADD `import_generation` text;

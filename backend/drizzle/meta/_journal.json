@@ -470,6 +470,13 @@
       "when": 1795847108166,
       "tag": "0067_redundant_vision",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "6",
+      "when": 1796422843752,
+      "tag": "0068_hard_quasar",
+      "breakpoints": true
     }
   ]
 }

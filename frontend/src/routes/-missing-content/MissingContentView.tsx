@@ -29,6 +29,7 @@ import { PageHeader } from "../../components/Workspace.tsx";
 import { issuePresentation } from "./issuePresentation.ts";
 import { MovieMatchResolution } from "./MovieMatchResolution.tsx";
 import { FindingDetails, movieManagerHref, MoviePrimaryAction } from "./FindingDetails.tsx";
+import { QueueImportReview } from "./QueueImportReview.tsx";
 import { QueueDecision, QueuePrimaryAction } from "./QueueDecision.tsx";
 import "../missing-content.css";
 import "./incidents.css";
@@ -151,14 +152,56 @@ export function MissingContentView(
       hasMovieMatchConflict(selected.movie.evidence)
       ? selected
       : undefined;
+  const importIssue = selected?.type === "queue" && !selected.stale && !selected.dismissed &&
+      !selected.checkOnly && !selected.searchEpisode && !selected.showLookup &&
+      issuePresentation(selected, library(selected.libraryKey)).action !== "Check again"
+    ? selected
+    : undefined;
   const managerUrl = selected && "movie" in selected && selected.movie.evidence.possiblePlexMovie
     ? movieManagerHref(selected.movie)
     : matchFinding
     ? movieManagerHref(matchFinding.movie)
+    : importIssue
+    ? importIssue.managerUrl
     : selected?.type === "queue" && !selected.stale
     ? selected.seriesUrl
     : undefined;
   const busy = selected ? !!feedback[selected.id]?.pending : false;
+  const dismissButton = selected && (
+    <button
+      type="button"
+      className="missing-hide-finding"
+      disabled={busy}
+      onClick={() =>
+        run(selected.id, "Saving…", async () => {
+          await source.dismiss(selected);
+          return selected.title + (selected.dismissed
+            ? " issue restored."
+            : " issue dismissed. Select Include dismissed to restore it.");
+        })}
+    >
+      <EyeOff />
+      {selected.dismissed ? "Restore issue" : "Dismiss issue"}
+    </button>
+  );
+  const checkButton = selected && (
+    <button
+      type="button"
+      className="btn btn-sm btn-primary"
+      disabled={busy ||
+        locks.current.has(scope(selected.instanceId, selected.libraryKey))}
+      onClick={() =>
+        check(
+          selected.id,
+          selected.title,
+          selected.instanceId,
+          selected.libraryKey || undefined,
+          selected.id,
+        )}
+    >
+      Check again
+    </button>
+  );
   return (
     <div className="workspace-page workspace-tone-coral missing-page">
       <PageHeader
@@ -438,10 +481,15 @@ export function MissingContentView(
                           <a
                             className="underline underline-offset-2 hover:text-base-content"
                             href={managerUrl}
+                            title={importIssue
+                              ? "Open " + importIssue.service + " queue"
+                              : undefined}
+                            onClick={importIssue ? () => setHandedOff(importIssue.id) : undefined}
                             target="_blank"
                             rel="noreferrer"
                           >
                             {instance(selected.instanceId)}
+                            {importIssue && <span aria-hidden="true">↗</span>}
                           </a>
                         )
                         : instance(selected.instanceId)}
@@ -475,75 +523,58 @@ export function MissingContentView(
                     })}
                 />
               )}
-              {selected && !matchFinding && (
-                <>
-                  {selected.type === "queue"
-                    ? (
-                      <QueueDecision
-                        row={selected}
-                        library={library(selected.libraryKey)}
-                        busy={busy}
-                        onHandoff={() => setHandedOff(selected.id)}
-                        run={(message, work) => run(selected.id, message, work)}
-                      />
-                    )
-                    : <FindingDetails row={selected.movie} />}
-                  {status(selected.id)}
-                  <footer className="incident-dialog-actions">
-                    <button
-                      type="button"
-                      className="missing-hide-finding"
-                      disabled={busy}
-                      onClick={() =>
-                        run(selected.id, "Saving…", async () => {
-                          await source.dismiss(selected);
-                          return selected.title + (selected.dismissed
-                            ? " issue restored."
-                            : " issue dismissed. Select Include dismissed to restore it.");
-                        })}
-                    >
-                      <EyeOff />
-                      {selected.dismissed ? "Restore issue" : "Dismiss issue"}
-                    </button>
-                    {handedOff === selected.id ||
-                        issuePresentation(selected, library(selected.libraryKey)).action ===
-                          "Check again" ||
-                        ("movie" in selected &&
-                          selected.movie.evidence.diagnosis?.code === "import_recent")
+              {importIssue && data?.server && source.queueImport
+                ? (
+                  <QueueImportReview
+                    key={importIssue.id + ":" + importIssue.lastSeen}
+                    row={importIssue}
+                    openedQueue={handedOff === importIssue.id}
+                    onHandoff={() => setHandedOff(importIssue.id)}
+                    server={data.server}
+                    load={source.queueImport}
+                    library={library(importIssue.libraryKey)}
+                    dismiss={dismissButton}
+                    check={checkButton}
+                    feedback={status(importIssue.id)}
+                    busy={busy}
+                  />
+                )
+                : selected && !matchFinding && (
+                  <>
+                    {selected.type === "queue"
                       ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-primary"
-                          disabled={busy ||
-                            locks.current.has(scope(selected.instanceId, selected.libraryKey))}
-                          onClick={() =>
-                            check(
-                              selected.id,
-                              selected.title,
-                              selected.instanceId,
-                              selected.libraryKey || undefined,
-                              selected.id,
-                            )}
-                        >
-                          Check again
-                        </button>
-                      )
-                      : selected.type === "queue"
-                      ? (
-                        <QueuePrimaryAction
+                        <QueueDecision
                           row={selected}
+                          library={library(selected.libraryKey)}
                           onHandoff={() => setHandedOff(selected.id)}
                         />
                       )
-                      : "movie" in selected && (
-                        <MoviePrimaryAction
-                          row={selected.movie}
-                          onHandoff={() => setHandedOff(selected.id)}
-                        />
-                      )}
-                  </footer>
-                </>
-              )}
+                      : <FindingDetails row={selected.movie} />}
+                    {status(selected.id)}
+                    <footer className="incident-dialog-actions">
+                      {dismissButton}
+                      {handedOff === selected.id ||
+                          issuePresentation(selected, library(selected.libraryKey)).action ===
+                            "Check again" ||
+                          ("movie" in selected &&
+                            selected.movie.evidence.diagnosis?.code === "import_recent")
+                        ? checkButton
+                        : selected.type === "queue"
+                        ? (
+                          <QueuePrimaryAction
+                            row={selected}
+                            onHandoff={() => setHandedOff(selected.id)}
+                          />
+                        )
+                        : "movie" in selected && (
+                          <MoviePrimaryAction
+                            row={selected.movie}
+                            onHandoff={() => setHandedOff(selected.id)}
+                          />
+                        )}
+                    </footer>
+                  </>
+                )}
             </div>
             <form method="dialog" className="modal-backdrop">
               <button type="submit">Close finding details</button>
@@ -591,6 +622,8 @@ function FindingRow(
   const finding = movie
     ? findingPresentation(movie).label
     : issuePresentation(row, library).summary.replace(/\.$/, "");
+  const blocked = row.type === "queue" && !row.stale && !row.checkOnly &&
+    !row.progress && !row.catalog && !row.showLookup && row.warning;
   const tone = movie?.evidence.possiblePlexMovie?.conflictingId
     ? "metadata"
     : row.type === "metadata" && movie && !hasMovieMatchConflict(movie.evidence)
@@ -630,8 +663,10 @@ function FindingRow(
         <div className="missing-finding">
           <span className={`missing-kind is-${tone}`}>
             <span />
-            {finding}
+            {blocked ? "Import blocked" : finding}
           </span>
+          {blocked && <small className="queue-row-warning" title={row.warning}>{row.warning}
+          </small>}
         </div>
         <time
           className="missing-checked"

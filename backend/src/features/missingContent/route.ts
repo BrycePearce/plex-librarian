@@ -1,4 +1,5 @@
 import movieMatch from './movieMatch.ts';
+import queueImport from './queueImport.ts';
 import incidents from './incidents.ts';
 import { Hono } from 'hono';
 import { normalizeArrUrl } from '../../integrations/arr/client.ts';
@@ -13,6 +14,7 @@ import {
 
 const router = new Hono<{ Variables: ActiveServerVariables }>();
 router.use('*', withActiveServerId);
+router.route('/queue-import', queueImport);
 router.route('/incidents', incidents);
 router.route('/movie-match', movieMatch);
 router.get('/', (c) => {
@@ -196,7 +198,7 @@ router.get('/', (c) => {
   }));
 });
 // Fetch only a saved finding's thumbnail; credentials stay on the server.
-router.get('/poster/:server/:instance/:library/:movie', async (c) => {
+router.get('/poster/:server/:instance/:library/:movie', (c) => {
   const serverId = c.get('activeServerId');
   const instanceId = Number(c.req.param('instance'));
   const movieId = Number(c.req.param('movie'));
@@ -216,9 +218,38 @@ router.get('/poster/:server/:instance/:library/:movie', async (c) => {
     )[0]
   );
   if (!target) return c.notFound();
+  return managerPoster(target, movieId);
+});
+
+router.get('/queue-poster/:server/:instance/:group/:cover', (c) => {
+  const server = c.get('activeServerId');
+  const instance = Number(c.req.param('instance'));
+  const cover = Number(c.req.param('cover'));
+  if (
+    !server || String(server) !== c.req.param('server') || !Number.isSafeInteger(instance) ||
+    !Number.isSafeInteger(cover) || cover <= 0
+  ) return c.notFound();
+  const target = withTransaction((db) =>
+    rows<{ url: string; api_key: string }>(
+      db,
+      `SELECT a.url,a.api_key FROM missing_queue_incidents i JOIN arr_instances a ON a.id=i.instance_id
+     WHERE a.server_id=? AND a.id=? AND i.group_key=? AND i.cleared_at IS NULL AND
+     ((a.type='sonarr' AND i.series=?) OR (a.type='radarr' AND EXISTS
+     (SELECT 1 FROM json_each(i.members) WHERE value=?)))`,
+      server,
+      instance,
+      c.req.param('group'),
+      cover,
+      cover,
+    )[0]
+  );
+  return target ? managerPoster(target, cover) : c.notFound();
+});
+
+async function managerPoster(target: { url: string; api_key: string }, coverId: number) {
   try {
     const upstream = await fetch(
-      `${normalizeArrUrl(target.url)}/api/v3/mediacover/${movieId}/poster-250.jpg`,
+      `${normalizeArrUrl(target.url)}/api/v3/mediacover/${coverId}/poster-250.jpg`,
       {
         headers: { 'X-Api-Key': target.api_key, Accept: 'image/jpeg' },
         redirect: 'error',
@@ -231,7 +262,7 @@ router.get('/poster/:server/:instance/:library/:movie', async (c) => {
       !['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(contentType ?? '')
     ) {
       await upstream.body?.cancel();
-      return c.notFound();
+      return new Response(null, { status: 404 });
     }
     return new Response(upstream.body, {
       headers: {
@@ -241,9 +272,9 @@ router.get('/poster/:server/:instance/:library/:movie', async (c) => {
       },
     });
   } catch {
-    return c.notFound();
+    return new Response(null, { status: 404 });
   }
-});
+}
 router.post('/dismiss', async (c) => {
   const serverId = c.get('activeServerId');
   const body = await c.req.json().catch(() => null);

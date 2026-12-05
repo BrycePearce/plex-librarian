@@ -12,6 +12,11 @@ const post = (path: string, data: unknown) => ({
   init: { method: "POST", body: JSON.stringify(data) },
 });
 const source: IssueSource = {
+  queueImport: (server, issue, fingerprint) =>
+    apiFetch("/tools/missing-content/queue-import/" + (fingerprint ? "apply" : "review"), {
+      method: "POST",
+      body: JSON.stringify({ server, instance: issue.instanceId, id: issue.id, fingerprint }),
+    }),
   movieMatch: (server, issue, fingerprint) =>
     apiFetch("/tools/missing-content/movie-match/" + (fingerprint ? "apply" : "review"), {
       method: "POST",

@@ -759,6 +759,29 @@ export class ArrClient {
     return { episodes, files };
   }
 
+  async queueImportCandidates<T>(downloadId: string) {
+    const result = await this.boundedRequest<T[]>(
+      '/manualimport?' + new URLSearchParams({ downloadId, filterExistingFiles: 'true' }),
+      2_097_152,
+      'import candidates',
+      { redirect: 'error' },
+    );
+    if (!Array.isArray(result)) throw new ArrApiError('Invalid import candidates');
+    return result;
+  }
+
+  async submitQueueImport(file: object) {
+    const result = await this.boundedRequest<{ id: number }>('/command', 65536, 'import command', {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'ManualImport', files: [file], importMode: 'auto' }),
+    });
+    if (!Number.isSafeInteger(result?.id) || result.id <= 0) {
+      throw new ArrApiError('Missing import command ID');
+    }
+  }
+
   private parseSonarrCommand(
     value: Record<string, unknown>,
     expectedName?: string,

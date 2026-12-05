@@ -1384,6 +1384,7 @@ export const missingQueueIncidents = sqliteTable(
     download: text('download'),
     verification: text('verification'),
     showLookup: text('show_lookup'),
+    importGeneration: text('import_generation'),
 
     firstSeen: integer('first_seen').notNull(),
     lastSeen: integer('last_seen').notNull(),

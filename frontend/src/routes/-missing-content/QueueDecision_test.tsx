@@ -12,9 +12,7 @@ Deno.test("pack review shows the release and a single manager handoff", async ()
   const props = {
     row: pack,
     library: "TV",
-    busy: false,
     onHandoff: () => {},
-    run: (_: string, work: () => Promise<string>) => work(),
   };
   try {
     await act(() => {
@@ -40,52 +38,7 @@ Deno.test("pack review shows the release and a single manager handoff", async ()
       nextStep.findAllByType("h3").some((h) => h.children.join("").includes("missing in Plex")),
     );
     assertEquals(nextStep.findAllByType("a").length, 0);
-    // HTTP on a LAN has no Clipboard API. Copy inside the open modal.
-    let attached = false;
-    let refocused = false;
-    const field = {
-      style: {},
-      value: "",
-      setAttribute() {},
-      focus() {},
-      select() {},
-      setSelectionRange() {},
-      remove() {
-        attached = false;
-      },
-    };
-    const trigger = {
-      ownerDocument: {
-        defaultView: { navigator: {} },
-        createElement(tag: string) {
-          assertEquals(tag, "textarea");
-          return field;
-        },
-        execCommand(command: string) {
-          assertEquals(command, "copy");
-          assert(attached);
-          assertEquals(field.value, pack.release);
-          return true;
-        },
-      },
-      closest(selector: string) {
-        assertEquals(selector, "dialog[open]");
-        return {
-          appendChild(node: unknown) {
-            assertEquals(node, field);
-            attached = true;
-          },
-        };
-      },
-      focus() {
-        refocused = true;
-      },
-    };
-    assertEquals(
-      await nextStep.findByType("button").props.onClick({ currentTarget: trigger }),
-      "Release name copied.",
-    );
-    assert(!attached && refocused);
+    assertEquals(nextStep.findAllByType("button").length, 0);
     assertEquals(mounted!.root.findByType("footer").findByType("a").props.href, pack.managerUrl);
   } finally {
     await act(() => mounted?.unmount());

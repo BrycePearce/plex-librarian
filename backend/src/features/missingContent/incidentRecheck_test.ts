@@ -301,3 +301,96 @@ Deno.test('explicit Plex repair rechecks file and candidate, rejects an old prev
     clearPlexClientCache();
   }
 });
+
+Deno.test('queue import revalidates the reviewed assignment and dispatches it only once', async () => {
+  setup();
+  const { decodeQueue } = await import('./queue.ts');
+  const record = {
+    id: 9,
+    movieId: 17,
+    downloadId: 'abc',
+    title: 'Example.2025',
+    status: 'completed',
+    trackedDownloadState: 'importBlocked',
+    trackedDownloadStatus: 'warning',
+  };
+  const key = decodeQueue(record, 'radarr').key!;
+  withTransaction((db) =>
+    execute(
+      db,
+      "INSERT INTO missing_queue_incidents(instance_id,group_key,title,warning,members,download,first_seen,last_seen) VALUES(1,?,?,'title mismatch','[17]','abc',1,1)",
+      key,
+      record.title,
+    )
+  );
+  const candidate = {
+    path: '/downloads/example.mkv',
+    size: 1500,
+    movie: { id: 17, title: 'Example', year: 2025, movieFileId: 0 },
+    downloadId: 'abc',
+    quality: { quality: { id: 3 } },
+    languages: [],
+    rejections: [{ reason: 'Movie title mismatch' }],
+  };
+  const previous = globalThis.fetch;
+  const commands: unknown[] = [];
+  globalThis.fetch = (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/queue')) {
+      return Promise.resolve(Response.json({ totalRecords: 1, records: [record] }));
+    }
+    if (url.pathname === '/api/v3/mediacover/17/poster-250.jpg') {
+      assertEquals(new Headers(init?.headers).get('X-Api-Key'), 'secret');
+      return Promise.resolve(new Response('poster', { headers: { 'Content-Type': 'image/jpeg' } }));
+    }
+    if (url.pathname.endsWith('/manualimport') && url.searchParams.get('downloadId') === 'abc') {
+      return Promise.resolve(Response.json([candidate]));
+    }
+    if (url.pathname.endsWith('/command')) {
+      commands.push(JSON.parse(String(init?.body)));
+      return Promise.resolve(Response.json({ id: 12 }));
+    }
+    throw Error('Unexpected provider request');
+  };
+  const request = (op: string, fingerprint?: string) =>
+    router.request('/queue-import/' + op, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: 1,
+        instance: 1,
+        id: JSON.stringify([1, 1, 'queue', 'hd', key]),
+        fingerprint,
+      }),
+    });
+  try {
+    const review = await request('review');
+    assertEquals(review.status, 200);
+    const { files } = await review.json();
+    assertEquals(files[0].target, 'Example (2025)');
+    const poster = files[0].posterUrl.replace('/api/tools/missing-content', '');
+    assertEquals(poster, '/queue-poster/1/1/' + key + '/17');
+    assertEquals(await (await router.request(poster)).text(), 'poster');
+    assertEquals((await router.request(poster.replace(/17$/, '18'))).status, 404);
+    const fingerprint = files[0].fingerprint;
+    candidate.movie.movieFileId = 42;
+    assertEquals((await request('apply', fingerprint)).status, 409);
+    assertEquals(commands.length, 0);
+    candidate.movie.movieFileId = 0;
+    assertEquals((await request('apply', fingerprint)).status, 200);
+    assertEquals((await request('apply', fingerprint)).status, 409);
+    assertEquals(commands, [{
+      name: 'ManualImport',
+      importMode: 'auto',
+      files: [{
+        path: candidate.path,
+        quality: candidate.quality,
+        languages: [],
+        downloadId: 'abc',
+        movieId: 17,
+      }],
+    }]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});

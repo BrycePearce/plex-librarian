@@ -75,3 +75,17 @@ export interface IssueList extends IssuePage {
   episodes: number;
   movies: number;
 }
+export interface QueueImportFile {
+  posterUrl?: string;
+  path: string;
+  size: number;
+  target: string;
+  reason: string;
+  fingerprint?: string;
+}
+
+export interface QueueImportReview {
+  unassigned?: boolean;
+  files: QueueImportFile[];
+  message?: string;
+}

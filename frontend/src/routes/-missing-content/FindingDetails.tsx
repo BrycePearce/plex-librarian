@@ -1,5 +1,5 @@
-import { ArrowUpRight, ChevronDown, Clock3, Star } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowRight, ArrowUpRight, ChevronDown, Clock3, Star } from "lucide-react";
+import { Fragment, type ReactNode } from "react";
 import type { MissingContentResponse } from "../../../../shared/missingContent.ts";
 import { hasMovieMatchConflict } from "../../../../shared/missingContent.ts";
 import { PosterThumb } from "../../components/PosterThumb.tsx";
@@ -81,50 +81,57 @@ function KeyEvidence({ row, selected, choose, resolution }: { row: Row } & Match
   const possible = row.evidence.possiblePlexMovie;
   if (possible) {
     return (
-      <div className="missing-key-evidence missing-movie-comparison">
+      <div
+        className={`missing-key-evidence missing-movie-comparison ${
+          possible.conflictingId ? "missing-directional-comparison" : ""
+        }`}
+      >
         {[{
-          label: "Listed in Radarr",
-          title: movie.title,
-          year: movie.year,
-          poster: row.posterUrl,
-          thumb: null,
-          detail: undefined,
-        }, {
           label: "Listed in Plex",
           title: possible.title,
           year: possible.year,
           thumb: `/library/metadata/${encodeURIComponent(possible.ratingKey)}/thumb`,
           poster: undefined,
           detail: possible.director ? "Directed by " + possible.director : undefined,
+        }, {
+          label: "Listed in Radarr",
+          title: movie.title,
+          year: movie.year,
+          poster: row.posterUrl,
+          thumb: null,
+          detail: undefined,
         }].map((card) => (
-          <section key={card.label} className="missing-match-card">
-            <PosterThumb
-              thumb={card.thumb}
-              src={card.poster}
-              mediaType="movie"
-              width={144}
-              height={216}
-              className="missing-match-poster"
-            />
-            <div>
-              <span className="missing-evidence-label">{card.label}</span>
-              <h4>{card.title}</h4>
-              <small>{card.year}</small>
-              {card.detail && <p>{card.detail}</p>}
-              {!card.thumb && movie.imdb && /^tt\d+$/.test(movie.imdb) && (
-                <div>
-                  <a
-                    className="missing-evidence-action"
-                    href={`https://www.imdb.com/title/${movie.imdb}/`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    IMDb listing <ArrowUpRight />
-                  </a>
-                </div>
-              )}
-            </div>
-          </section>
+          <Fragment key={card.label}>
+            {!card.thumb && possible.conflictingId && <ArrowRight aria-hidden="true" />}
+            <section className="missing-match-card missing-listing-card">
+              <PosterThumb
+                thumb={card.thumb}
+                src={card.poster}
+                mediaType="movie"
+                width={144}
+                height={216}
+                className="missing-match-poster"
+              />
+              <div className="missing-listing-info">
+                <span className="missing-evidence-label">{card.label}</span>
+                <h4>{card.title}</h4>
+                {card.year && <small>{card.year}</small>}
+                {card.detail && <span className="missing-listing-note">{card.detail}</span>}
+                {!card.thumb && movie.imdb && /^tt\d+$/.test(movie.imdb) && (
+                  <div className="missing-listing-note">
+                    <a
+                      className="missing-evidence-action"
+                      href={`https://www.imdb.com/title/${movie.imdb}/`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      IMDb listing <ArrowUpRight />
+                    </a>
+                  </div>
+                )}
+              </div>
+            </section>
+          </Fragment>
         ))}
       </div>
     );
