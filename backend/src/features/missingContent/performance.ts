@@ -15,6 +15,7 @@ const scale = Math.max(1, Number(Deno.args[0] || 1));
 const totalPlex = 2775 * scale;
 const totalRadarr = 2899 * scale;
 const managed = 2636 * scale;
+const blocked = Math.min(totalRadarr, 20000, Math.max(0, Math.trunc(Number(Deno.args[1]) || 0)));
 withTransaction((db) =>
   db.exec(`
   INSERT INTO servers(id,machine_identifier,name,url,access_token,last_connected_at) VALUES(1,'fixture','Fixture','http://plex.invalid','fixture',1);
@@ -99,7 +100,20 @@ const plex = {
 const fetcher = ((input: RequestInfo | URL) => {
   radarrCalls++;
   if (String(input).includes('/queue')) {
-    return Promise.resolve(Response.json({ totalRecords: 0, records: [] }));
+    const page = Number(new URL(String(input)).searchParams.get('page'));
+    const offset = (page - 1) * 200;
+    const records = Array.from({ length: Math.min(200, blocked - offset) }, (_, n) => {
+      const movieId = totalRadarr - offset - n;
+      return {
+        id: movieId,
+        movieId,
+        title: `Fixture release ${movieId}`,
+        status: 'completed',
+        trackedDownloadState: 'importBlocked',
+        trackedDownloadStatus: 'warning',
+      };
+    });
+    return Promise.resolve(Response.json({ totalRecords: blocked, records }));
   }
   let i = 0;
   const encoder = new TextEncoder();
@@ -264,6 +278,7 @@ console.log(
         totalPlex,
         totalRadarr,
         managed,
+        blocked,
         networkLatency: 'none; generated response stream',
         physicalVerification: false,
       },

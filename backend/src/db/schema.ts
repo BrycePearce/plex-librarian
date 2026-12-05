@@ -1310,6 +1310,7 @@ export const missingStageMovies = sqliteTable('missing_stage_movies', {
   instanceId: integer('instance_id').notNull(),
   movieId: integer('movie_id').notNull(),
   evidence: text('evidence'),
+  queueStatus: text('queue_status'),
 }, (table) => ({ pk: primaryKey({ columns: [table.syncId, table.instanceId, table.movieId] }) }));
 export const missingStageQueue = sqliteTable(
   'missing_stage_queue',
@@ -1383,6 +1384,7 @@ export const missingQueueIncidents = sqliteTable(
     series: integer('series'),
     download: text('download'),
     verification: text('verification'),
+    movieAvailability: text('movie_availability'),
     showLookup: text('show_lookup'),
     importGeneration: text('import_generation'),
 
@@ -1411,6 +1413,7 @@ export const missingTvStage = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.sync, t.library, t.rating] }),
     index('missing_tv_identity').on(t.sync, t.library, t.tvdb, t.parent),
+    index('missing_tv_episode_slot').on(t.sync, t.library, t.parent, t.season, t.episode),
   ],
 );
 export const missingTvScopes = sqliteTable('missing_tv_scopes', {

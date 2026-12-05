@@ -18,6 +18,12 @@ export interface MovieEvidence {
   importedAt: number | null;
 }
 const positive = (v: unknown): v is number => Number.isSafeInteger(v) && Number(v) > 0;
+export function movieProviderIds(raw: Record<string, unknown>) {
+  return {
+    tmdb: positive(raw.tmdbId) ? String(raw.tmdbId) : null,
+    imdb: typeof raw.imdbId === 'string' && /^tt\d+$/.test(raw.imdbId) ? raw.imdbId : null,
+  };
+}
 export function movieEvidence(raw: Record<string, unknown>): MovieEvidence | null {
   if (!positive(raw.id) || typeof raw.title !== 'string' || typeof raw.hasFile !== 'boolean') {
     throw new Error('Invalid Radarr movie record');
@@ -34,8 +40,7 @@ export function movieEvidence(raw: Record<string, unknown>): MovieEvidence | nul
     title: raw.title.slice(0, 1000),
     year: positive(raw.year) ? raw.year : null,
     slug: typeof raw.titleSlug === 'string' ? raw.titleSlug.slice(0, 1000) : '',
-    tmdb: positive(raw.tmdbId) ? String(raw.tmdbId) : null,
-    imdb: typeof raw.imdbId === 'string' && /^tt\d+$/.test(raw.imdbId) ? raw.imdbId : null,
+    ...movieProviderIds(raw),
     fileId,
     ...(fileId && positive(f?.size) ? { sizeBytes: f.size } : {}),
     path: fileId && typeof f?.path === 'string' ? f.path : null,

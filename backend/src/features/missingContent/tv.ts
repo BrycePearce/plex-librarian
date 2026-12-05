@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { ArrClient } from '../../integrations/arr/client.ts';
+import { hasAllAccessibleParts } from '../../integrations/plex/fileBackedMedia.ts';
 import type { PlexRawMetadata } from '../../integrations/plex/index.ts';
 import { type SqliteClient, withTransaction } from '../../db/index.ts';
 import { trustedPath } from './model.ts';
@@ -58,12 +59,7 @@ export function stageTvPage(
       (!item.grandparentRatingKey || !item.parentRatingKey || !Number.isInteger(item.parentIndex) ||
         !positive(item.index))
     ) throw Error('Episode parent or numbering unavailable');
-    const fileBacked = item.Media?.some((m) =>
-      m.Part?.some((p) =>
-        p.file && p.exists !== 0 && p.exists !== false && p.accessible !== false &&
-        p.accessible !== 0
-      )
-    );
+    const fileBacked = item.Media?.some(hasAllAccessibleParts);
     if (type === 'episode' && roots.length) {
       for (const media of item.Media ?? []) {
         for (const part of media.Part ?? []) {
@@ -120,6 +116,7 @@ export async function compareTv(
   current: () => boolean,
   roots: Root[],
   targets: TrackedSeries[],
+  generation: string,
 ) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
   const yieldNeeded = createSyncYield(15);
@@ -163,6 +160,16 @@ export async function compareTv(
     );
     if (!packs.length) continue;
     if (packs.length > 500) throw Error('Release evidence exceeds budget');
+    const shows = withTransaction((db) =>
+      rows<{ rating: string }>(
+        db,
+        'SELECT rating FROM missing_tv_stage WHERE sync=? AND library=? AND parent IS NULL AND tvdb=? LIMIT 2',
+        sync,
+        library,
+        identity,
+      )
+    );
+    if (shows.length !== 1) throw Error('Unconfirmed Plex show identity');
     const snapshot = await client.sonarrSeriesSnapshot(seriesId);
     const files = new Map(snapshot.files.map((f) => [f.id, f]));
     const externalByOwner = new Map(snapshot.episodes.map((e) => [e.id, e.tvdbId]));
@@ -230,6 +237,20 @@ export async function compareTv(
                 x.episode !== e.episodeNumber
               )
             ) throw Error('Conflicting Plex episode evidence');
+            if (
+              rows(
+                db,
+                'SELECT 1 FROM missing_tv_stage WHERE sync=? AND library=? AND parent=? AND season=? AND episode=? AND tvdb<>? LIMIT 1',
+                sync,
+                library,
+                shows[0].rating,
+                e.seasonNumber,
+                e.episodeNumber,
+                e.tvdbId,
+              ).length
+            ) {
+              throw Error('Conflicting Plex episode numbering');
+            }
             available = matches.length === 1;
           }
           if (file) {
@@ -306,10 +327,17 @@ export async function compareTv(
           if (!recordedImports.has(id)) noRecordedImport.push(e.label);
         }
       }
-      const catalogAvailable: string[] = [], catalogMissing: string[] = [];
+      const catalogAvailable: string[] = [],
+        catalogMissing: string[] = [],
+        catalogMissingIds: number[] = [];
       for (const id of expected) {
         const e = observed.get(id)!;
-        if (e.comparable) (e.available ? catalogAvailable : catalogMissing).push(e.label);
+        if (!e.comparable) continue;
+        if (e.available) catalogAvailable.push(e.label);
+        else {
+          catalogMissing.push(e.label);
+          catalogMissingIds.push(id);
+        }
       }
       const catalogComplete = catalogAvailable.length + catalogMissing.length === expected.size;
       if (available.length || waiting.length || catalogComplete) {
@@ -318,6 +346,7 @@ export async function compareTv(
           JSON.stringify({
             members: [...expected],
             sync,
+            generation,
             // The only remaining work is acquiring an expected episode when every
             // managed file reached Plex and the other episodes have no file or import.
             expectedOnly: catalogComplete && available.length > 0 && !waiting.length &&
@@ -327,7 +356,7 @@ export async function compareTv(
                 return episode.available || !episode.managed;
               }) && catalogMissing.length === outstanding.length,
             catalogOnly: !available.length && !waiting.length,
-            ...(catalogComplete ? { catalogAvailable, catalogMissing } : {}),
+            ...(catalogComplete ? { catalogAvailable, catalogMissing, catalogMissingIds } : {}),
             available,
             series: title,
             slug: typeof series.titleSlug === 'string' ? series.titleSlug : null,

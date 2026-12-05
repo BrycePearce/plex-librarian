@@ -19,6 +19,7 @@ interface Base {
 }
 export interface QueueIssue extends Base {
   type: 'queue';
+  availability: 'available' | 'missing' | 'unverified';
   service: 'Sonarr' | 'Radarr';
   release: string;
   members: number;

@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 import { assert, assertEquals } from "@std/assert";
+import { renderToStaticMarkup } from "react-dom/server";
 import TestRenderer, { act } from "react-test-renderer";
 import { pack } from "./queueFixture_test_support.ts";
 import { QueueDecision, QueuePrimaryAction } from "./QueueDecision.tsx";
@@ -35,7 +36,9 @@ Deno.test("pack review shows the release and a single manager handoff", async ()
     const nextStep = mounted!.root.findByProps({ className: "missing-next-step" });
     assert(nextStep.findAllByType("p").some((p) => p.children.join("").includes("Manual Import")));
     assert(
-      nextStep.findAllByType("h3").some((h) => h.children.join("").includes("missing in Plex")),
+      nextStep.findAllByType("h3").some((h) =>
+        h.children.join("").includes("missing from this show in Plex")
+      ),
     );
     assertEquals(nextStep.findAllByType("a").length, 0);
     assertEquals(nextStep.findAllByType("button").length, 0);
@@ -43,5 +46,19 @@ Deno.test("pack review shows the release and a single manager handoff", async ()
   } finally {
     await act(() => mounted?.unmount());
     globals.IS_REACT_ACT_ENVIRONMENT = previous;
+  }
+});
+
+Deno.test("queue diagnostics for available and unverified downloads do not recommend importing", () => {
+  for (const service of ["Radarr", "Sonarr"] as const) {
+    for (const availability of ["available", "unverified"] as const) {
+      const row = { ...pack, service, availability, catalog: undefined };
+      const html = renderToStaticMarkup(
+        <QueueDecision row={row} library="Movies" onHandoff={() => {}} />,
+      );
+      assert(html.includes("Plex availability"));
+      assertEquals(html.includes(pack.instruction), false);
+      assertEquals(html.includes("Review the proposed import"), false);
+    }
   }
 });

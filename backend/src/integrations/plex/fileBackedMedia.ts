@@ -11,6 +11,14 @@ export function isExistingFilePart(part: PlexRawPart): part is ExistingFilePart 
     part.exists !== false && part.exists !== 0;
 }
 
+export function hasAllAccessibleParts(media: PlexRawMedia): boolean {
+  return !!media.Part?.length &&
+    media.Part.every((p) =>
+      isExistingFilePart(p) && p.file.trim().length > 0 && p.accessible !== false &&
+      p.accessible !== 0
+    );
+}
+
 export function existingFileParts(media: PlexRawMedia): ExistingFilePart[] {
   return (media.Part ?? []).filter(isExistingFilePart);
 }

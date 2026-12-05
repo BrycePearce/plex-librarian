@@ -12,6 +12,7 @@ import { beginQueue, checkQueue, managers } from './queue.ts';
 import { createSyncYield } from '../sync/cooperativeYield.ts';
 import { withTransaction } from '../../db/index.ts';
 import type { PlexClient, PlexRawMetadata } from '../../integrations/plex/index.ts';
+import { hasAllAccessibleParts } from '../../integrations/plex/fileBackedMedia.ts';
 import {
   classify,
   fileHint,
@@ -21,6 +22,7 @@ import {
   trustedPath,
 } from './model.ts';
 import { readMovies } from './inventory.ts';
+import { identityMask, queueMovieStatus, titleHint } from './queueMovies.ts';
 import { clearStage, configuration, execute, type Mapping, rows } from './store.ts';
 
 export interface AuditSink {
@@ -42,6 +44,7 @@ export async function withMissingAudit<T>(
   const queueManagers = withTransaction((db) => managers(db, serverId, libraryKey));
   const now = Math.floor(Date.now() / 1000);
   const complete = new Set<string>();
+  const identityMasks = new Map<string, Set<number>>();
   const invalid = new Set<string>();
   const generations = new Map(queueManagers.map((m) => [m.id, beginQueue(serverId, m)]));
   const tvLibraries = withTransaction((db) => tvLibraryByManager(db, serverId));
@@ -140,6 +143,9 @@ export async function withMissingAudit<T>(
               throw new Error('Unexpected movie inventory');
             }
             const ids = providerIds(item);
+            let masks = identityMasks.get(key);
+            if (!masks) identityMasks.set(key, masks = new Set());
+            masks.add(identityMask(ids.tmdb.length === 1, ids.imdb.length === 1));
             const parts = (item.Media ?? []).flatMap((m) => m.Part ?? []);
             const paths = parts.flatMap((p) => typeof p.file === 'string' ? [p.file] : []);
             const roots = config.plexRoots.filter((r) => r.library_key === key);
@@ -148,6 +154,7 @@ export async function withMissingAudit<T>(
               ratingKey: item.ratingKey,
               title: item.title,
               ...ids,
+              fileBacked: item.Media?.some(hasAllAccessibleParts),
               paths: paths.slice(0, 30),
               exact: false,
               year: item.year,
@@ -168,6 +175,7 @@ export async function withMissingAudit<T>(
             for (
               const [kind, values] of Object.entries({
                 ...ids,
+                title: [titleHint(item.title)],
                 fileHint: parts.flatMap((part) => {
                   if (
                     part.exists === false || part.exists === 0 || part.accessible === false ||
@@ -339,6 +347,7 @@ export async function withMissingAudit<T>(
                   ),
                 config.arrRoots.filter((r) => r.instance_id === instance.id),
                 series,
+                generations.get(instance.id)!,
               );
             } catch {
               withTransaction((db) =>
@@ -383,17 +392,56 @@ export async function withMissingAudit<T>(
         signal.addEventListener('abort', abort, { once: true });
         const timer = setTimeout(abort, 120_000);
         try {
-          let batch: Array<{ movie: MovieEvidence | null; id: number }> = [];
+          const arrRoots = config.arrRoots.filter((r) => r.instance_id === instance.id);
+          const pathRoots = new Map(eligible.map(({ library_key }) => [
+            library_key,
+            config.plexRoots.filter((r) => r.library_key === library_key).map((r) => ({
+              source: r.target,
+              target: r.target,
+              caseSensitive: r.caseSensitive,
+            })),
+          ]));
+          const comparablePath = (path: string | null, library: string) =>
+            trustedPath(trustedPath(path, arrRoots), pathRoots.get(library) ?? []);
+          const allMapped = config.mappings.filter((s) => s.instance_id === instance.id);
+          const verifyQueue = syncCompleted && queue.complete &&
+            allMapped.length === eligible.length;
+          const owners = new Set(
+            verifyQueue
+              ? withTransaction((db) =>
+                rows<{ owner: number }>(
+                  db,
+                  `SELECT DISTINCT json_extract(members,'$[0]') owner FROM missing_queue_incidents
+             WHERE instance_id=? AND cleared_at IS NULL AND json_array_length(members)=1`,
+                  instance.id,
+                ).map((r) => r.owner)
+              )
+              : [],
+          );
+          let batch: Array<
+            { movie: MovieEvidence | null; id: number; queued?: Record<string, unknown> }
+          > = [];
           const flush = () => {
             withTransaction((db) => {
-              for (const { movie, id } of batch) {
+              for (const { movie, id, queued } of batch) {
                 execute(
                   db,
-                  'INSERT INTO missing_stage_movies VALUES(?,?,?,?)',
+                  'INSERT INTO missing_stage_movies(sync_id,instance_id,movie_id,evidence,queue_status) VALUES(?,?,?,?,?)',
                   syncId,
                   instance.id,
                   id,
                   movie ? JSON.stringify(movie) : null,
+                  queued
+                    ? queueMovieStatus(
+                      db,
+                      syncId,
+                      eligible,
+                      identityMasks,
+                      queued,
+                      movie,
+                      comparablePath,
+                    )
+                    : null,
                 );
               }
             });
@@ -403,8 +451,11 @@ export async function withMissingAudit<T>(
             instance.url,
             instance.api_key,
             controller.signal,
-            async (movie, id) => {
-              batch.push({ movie, id });
+            async (movie, id, raw) => {
+              const queued = owners.has(id)
+                ? { title: raw.title, tmdbId: raw.tmdbId, imdbId: raw.imdbId }
+                : undefined;
+              batch.push({ movie, id, queued });
               if (batch.length >= 100) {
                 flush();
                 await yieldIfNeeded();
@@ -438,20 +489,7 @@ export async function withMissingAudit<T>(
               withTransaction((db) => {
                 for (const row of batch) {
                   const movie: MovieEvidence = JSON.parse(row.evidence);
-                  const arrPath = trustedPath(
-                    movie.path,
-                    config.arrRoots.filter((r) => r.instance_id === instance.id),
-                  );
-                  const path = trustedPath(
-                    arrPath,
-                    config.plexRoots.filter((r) => r.library_key === scope.library_key).map(
-                      (r) => ({
-                        source: r.target,
-                        target: r.target,
-                        caseSensitive: r.caseSensitive,
-                      }),
-                    ),
-                  );
+                  const path = comparablePath(movie.path, scope.library_key);
                   // Separate equality probes use the entire composite index. An OR/group
                   // query here can scan the whole library once per managed movie.
                   const byKey = new Map<string, MatchEvidence>();
@@ -593,6 +631,32 @@ export async function withMissingAudit<T>(
                 syncId,
               );
             });
+          }
+          if (owners.size && generationCurrent()) {
+            withTransaction((db) =>
+              execute(
+                db,
+                `UPDATE missing_queue_incidents AS q SET movie_availability=json_object(
+                'status', coalesce((SELECT queue_status FROM missing_stage_movies m WHERE m.sync_id=?
+                  AND m.instance_id=q.instance_id AND m.movie_id=json_extract(q.members,'$[0]')
+                  AND json_array_length(q.members)=1),'unverified'),
+                'sync',?, 'generation',?, 'fingerprint',?, 'checked',?)
+               WHERE q.instance_id=? AND q.cleared_at IS NULL AND
+                (SELECT count(*) FROM missing_audit_scopes s WHERE s.instance_id=?
+                  AND s.server_id=? AND s.status='complete' AND s.sync_id=? AND s.fingerprint=?)=?`,
+                syncId,
+                syncId,
+                generations.get(instance.id)!,
+                config.fingerprint,
+                now,
+                instance.id,
+                instance.id,
+                serverId,
+                syncId,
+                config.fingerprint,
+                allMapped.length,
+              )
+            );
           }
         } catch {
           for (const scope of eligible) {

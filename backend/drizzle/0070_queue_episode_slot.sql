@@ -1,0 +1,1 @@
+CREATE INDEX `missing_tv_episode_slot` ON `missing_tv_stage` (`sync`,`library`,`parent`,`season`,`episode`);

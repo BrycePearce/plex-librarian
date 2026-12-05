@@ -152,7 +152,8 @@ export function MissingContentView(
       hasMovieMatchConflict(selected.movie.evidence)
       ? selected
       : undefined;
-  const importIssue = selected?.type === "queue" && !selected.stale && !selected.dismissed &&
+  const importIssue = selected?.type === "queue" && selected.availability === "missing" &&
+      !selected.stale && !selected.dismissed &&
       !selected.checkOnly && !selected.searchEpisode && !selected.showLookup &&
       issuePresentation(selected, library(selected.libraryKey)).action !== "Check again"
     ? selected
@@ -304,7 +305,7 @@ export function MissingContentView(
                   value={filters.type}
                   onChange={(event) => change({ type: event.target.value })}
                 >
-                  <option value="">All active issues</option>
+                  <option value="">Active findings</option>
                   {issueTypes.map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
                   ))}
@@ -414,15 +415,15 @@ export function MissingContentView(
                       ? "No matching issues"
                       : incomplete.length
                       ? "No saved issues"
-                      : "No active issues"}
+                      : "No verified issues"}
                   </h2>
-                  <p>
-                    {filtered
-                      ? "Try another filter or include dismissed issues."
-                      : incomplete.length
-                      ? "Results may change when the remaining checks finish."
-                      : "The completed checks have no visible findings."}
-                  </p>
+                  {(filtered || incomplete.length > 0) && (
+                    <p>
+                      {filtered
+                        ? "Try another filter or include dismissed issues."
+                        : "Results may change when the remaining checks finish."}
+                    </p>
+                  )}
                   {filtered && (
                     <button type="button" onClick={() => change(defaults)}>Reset filters</button>
                   )}
@@ -587,7 +588,16 @@ export function MissingContentView(
 }
 
 const issueTypes = [
-  ["queue", "Import warnings", "A completed download needs attention in Sonarr or Radarr."],
+  [
+    "unverified",
+    "Needs verification",
+    "Queued downloads whose availability in Plex is still unknown.",
+  ],
+  [
+    "queue",
+    "Import warnings",
+    "All download warnings in Radarr or Sonarr, including titles already in Plex.",
+  ],
   ["missing", "Missing movies", "The mapped Plex library doesn’t list the copy Radarr imported."],
   ["metadata", "Metadata", "Compare the movie identifiers recorded by Plex and Radarr."],
   [
@@ -597,7 +607,7 @@ const issueTypes = [
   ],
   [
     "unable",
-    "Unable to verify",
+    "Inconclusive movie checks",
     "There was too little evidence to confirm whether the file is in Plex.",
   ],
 ];
@@ -625,6 +635,8 @@ function FindingRow(
   const tone = movie?.evidence.possiblePlexMovie?.conflictingId
     ? "metadata"
     : row.type === "metadata" && movie && !hasMovieMatchConflict(movie.evidence)
+    ? "unable"
+    : row.type === "queue" && row.availability !== "missing"
     ? "unable"
     : row.type;
   return (

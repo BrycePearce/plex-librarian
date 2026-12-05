@@ -402,6 +402,7 @@
 .is-version:is(.missing-kind,.missing-kind-dot) {
   color: var(--color-info);
 }
+.is-unverified.missing-kind-dot,
 .is-unable:is(.missing-kind,.missing-kind-dot) {
   color: var(--missing-muted);
 }

@@ -35,11 +35,10 @@ export function QueueDecision({ row, library, onHandoff, review }: {
   const view = issuePresentation(row, library);
   const titleMismatch = !row.stale && !row.checkOnly && !row.progress && row.service === "Sonarr" &&
     row.members > 0 && /title mismatch/i.test(row.warning);
-  const guided = view.action !== "Check again";
+  const guided = !row.stale && row.availability === "missing" && view.action !== "Check again";
   return (
     <div className="missing-evidence missing-detail">
       <div className="missing-next-step">
-        {row.showLookup && !row.stale && <p>{view.summary}</p>}
         {guided && !row.searchEpisode && !review && (
           <section className="queue-warning">
             <h3>
@@ -49,25 +48,36 @@ export function QueueDecision({ row, library, onHandoff, review }: {
           </section>
         )}
         {review}
-        {(!review || !guided || row.searchEpisode || view.action === "Open in Plex") && (
+        {(!review || !guided || row.searchEpisode) && (
           <>
-            <h3>Next step</h3>
+            <h3>
+              {!row.stale && row.availability !== "missing" ? "Plex availability" : "Next step"}
+            </h3>
             <p>
               {row.stale
                 ? "Refresh the saved check before acting on this release."
+                : row.availability === "available"
+                ? row.service === "Radarr"
+                  ? "Plex lists this movie with a media file. You can review the pending download in Radarr."
+                  : "Plex lists the expected episodes with media files. You can review the download in Sonarr."
                 : view.action === "Open in Plex"
-                ? "Check which episodes are available in Plex before importing this release."
+                ? "Plex has a show with this title and year. Open it to check the episodes."
+                : row.availability !== "missing"
+                ? row.service === "Radarr"
+                  ? "The Radarr queue has a warning for this release. Check whether the movie is already in Plex."
+                  : "Sonarr has a queue warning for this release. Check the expected episodes in Plex."
                 : guided
                 ? row.instruction
                 : view.summary}
             </p>
           </>
         )}
-        {!row.stale && !guided && (!row.catalog || row.catalog.missing.length > 0) &&
+        {!row.stale && row.availability === "missing" && !guided &&
+          (!row.catalog || row.catalog.missing.length > 0) &&
           !!progress?.waiting.length && (
           <p>In Plex, run Scan Library Files on {library}, then check again.</p>
         )}
-        {guided && view.action === "Open in Plex" && (
+        {view.action === "Open in Plex" && (
           <div className="incident-handoff">
             <a
               className="btn btn-sm btn-ghost"
@@ -97,8 +107,7 @@ export function QueueDecision({ row, library, onHandoff, review }: {
                   from this release are in Plex.
                 </p>
               )}
-              {review && row.warning && !row.diagnosis.includes(row.warning) && <p>{row.warning}
-              </p>}
+              {row.warning && !row.diagnosis.includes(row.warning) && <p>{row.warning}</p>}
             </section>
             {(progress || row.catalog) && (
               <section>

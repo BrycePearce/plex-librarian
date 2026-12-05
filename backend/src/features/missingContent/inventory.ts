@@ -31,7 +31,7 @@ export async function readMovies(
   url: string,
   apiKey: string,
   signal: AbortSignal,
-  onMovie: (movie: MovieEvidence | null, id: number) => Promise<void>,
+  onMovie: (movie: MovieEvidence | null, id: number, raw: Record<string, unknown>) => Promise<void>,
   fetchImpl: typeof fetch,
 ) {
   const base = normalizeArrUrl(url);
@@ -53,6 +53,6 @@ export async function readMovies(
     signal.throwIfAborted();
     if (++records > 1_000_000) throw new Error('Radarr inventory exceeds record budget');
     const movie = movieEvidence(raw);
-    await onMovie(movie, raw.id as number);
+    await onMovie(movie, raw.id as number, raw);
   }
 }

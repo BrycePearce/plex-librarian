@@ -6,6 +6,7 @@ import { ArrClient } from '../../integrations/arr/client.ts';
 import { rows } from './store.ts';
 import { decodeQueue, type Manager } from './queue.ts';
 import { queuePages } from './queuePages.ts';
+import { queueAvailability } from './queueAvailability.ts';
 import type { QueueImportFile } from '../../../../shared/missingIncidents.ts';
 
 const router = new Hono<{ Variables: ActiveServerVariables }>();
@@ -37,12 +38,15 @@ function importFile(
   owners: Set<number>,
   series: number | null,
   download: string,
+  missingEpisodeIds: Set<number>,
 ) {
   const movie = m === 'radarr' ? c.movie : undefined;
   const episodes = m === 'sonarr' && Array.isArray(c.episodes) ? c.episodes : [];
+  const allEpisodesMissing = episodes.length > 0 &&
+    episodes.every((e) => missingEpisodeIds.has(e.id));
   const matched = movie
     ? owners.has(movie.id) && movie.movieFileId === 0 && movie.hasFile !== true
-    : episodes.length && c.series?.id === series &&
+    : allEpisodesMissing && c.series?.id === series &&
       episodes.every((e) => owners.has(e.id) && e.seriesId === series && e.hasFile === false);
   const target = movie
     ? movie.title + ' (' + movie.year + ')'
@@ -81,6 +85,8 @@ function importFile(
       target,
       reason: existing
         ? 'A library file already exists. Review the replacement in the manager queue.'
+        : episodes.length && !allEpisodesMissing
+        ? 'This file includes episodes that were not verified missing from Plex.'
         : reason || (eligible ? '' : 'Review the file and destination in the manager queue.'),
     },
   };
@@ -95,7 +101,7 @@ router.post('/:operation', async (c) => {
     typeof body.id !== 'string' ||
     (op === 'apply' && typeof body.fingerprint !== 'string')
   ) return c.json({ error: 'Reopen this release.' }, 400);
-  let key;
+  let key: string;
   try {
     const id = JSON.parse(body.id);
     if (
@@ -123,6 +129,15 @@ router.post('/:operation', async (c) => {
   if (!m?.download) {
     return c.json({ error: 'Check the queue again or review this release in its manager.' }, 409);
   }
+  const availability = () => withTransaction((db) => queueAvailability(db, server, m.id, key));
+  const verified = availability();
+  if (verified.status !== 'missing' || verified.sync === null) {
+    const message = verified.status === 'available'
+      ? 'The last catalog check found this title in Plex. Review the pending import in the manager queue.'
+      : 'Plex availability is unverified. Run a catalog sync before importing.';
+    return op === 'review' ? c.json({ files: [], message }) : c.json({ error: message }, 409);
+  }
+  const missingEpisodeIds = new Set(verified.missingEpisodeIds);
   const lock = JSON.stringify([server, m.id, m.download]);
   if (working.has(lock)) return c.json({ error: 'A review or import is already running.' }, 409);
   working.add(lock);
@@ -168,10 +183,17 @@ router.post('/:operation', async (c) => {
     const files: QueueImportFile[] = [];
     let selected;
     for (const candidate of candidates) {
-      const { file, command } = importFile(candidate, m.type, owners, series, m.download);
+      const { file, command } = importFile(
+        candidate,
+        m.type,
+        owners,
+        series,
+        m.download,
+        missingEpisodeIds,
+      );
       const fingerprint = command
         ? createHash('sha256').update(
-          JSON.stringify([m.id, m.updated_at, m.generation, key, file, command]),
+          JSON.stringify([m.id, m.updated_at, m.generation, verified.sync, key, file, command]),
         ).digest('hex')
         : undefined;
       const coverId = m.type === 'radarr' ? candidate.movie?.id : candidate.series?.id;
@@ -183,9 +205,11 @@ router.post('/:operation', async (c) => {
       if (command && fingerprint === body.fingerprint) selected = command;
     }
     const now = snapshot();
+    const latest = availability();
     if (
       !now || m.generation !== now.generation || now.download !== m.download ||
-      m.updated_at !== now.updated_at
+      m.updated_at !== now.updated_at || latest.status !== 'missing' ||
+      latest.sync !== verified.sync
     ) return c.json({ error: 'The queue changed. Reopen this release.' }, 409);
     if (op === 'review') {
       return c.json({

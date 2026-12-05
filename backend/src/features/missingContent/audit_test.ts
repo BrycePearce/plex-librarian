@@ -11,7 +11,19 @@ const { runMigrations } = await import('../../db/migrate.ts');
 await runMigrations(path, resolve(import.meta.dirname!, '../../../drizzle'));
 const { withTransaction } = await import('../../db/index.ts');
 const { execute, rows } = await import('./store.ts');
-const { withMissingAudit } = await import('./audit.ts');
+const { withMissingAudit: runAudit } = await import('./audit.ts');
+// Exercise the same pending-to-success transition as the production sync manager.
+async function withMissingAudit(...args: Parameters<typeof runAudit>) {
+  const sync = args[2];
+  withTransaction((db) =>
+    execute(db, "UPDATE sync_log SET status='pending' WHERE id=? AND status='success'", sync)
+  );
+  const result = await runAudit(...args);
+  withTransaction((db) =>
+    execute(db, "UPDATE sync_log SET status='success' WHERE id=? AND status='pending'", sync)
+  );
+  return result;
+}
 const { default: router } = await import('./route.ts');
 const { PlexClient: FixturePlexClient } = await import('../../integrations/plex/index.ts');
 const plex = { identity: () => Promise.resolve('active') } as unknown as PlexClient;
@@ -100,6 +112,96 @@ const findings = () =>
       'SELECT type,resolved_at,dismissed,library_key FROM missing_findings ORDER BY library_key,movie_id',
     )
   );
+const blockedMovie = (id: number) => ({
+  id,
+  movieId: id,
+  title: 'Downloaded release',
+  status: 'completed',
+  trackedDownloadState: 'importBlocked',
+  trackedDownloadStatus: 'warning',
+});
+function queuedMovieStatuses() {
+  return withTransaction((db) =>
+    rows<{ status: string | null }>(
+      db,
+      `SELECT json_extract(q.movie_availability,'$.status') status FROM missing_queue_incidents q
+     WHERE q.instance_id=1 ORDER BY json_extract(q.members,'$[0]')`,
+    ).map((row) => row.status)
+  );
+}
+Deno.test('blocked downloads compare their Radarr movie with file-backed Plex identities even before import', async () => {
+  reset();
+  const movies = [1, 2, 3, 4, 5].map((id) => ({ ...movie(id), hasFile: false, imdbId: 'tt' + id }));
+  const calls = await audit({
+    movies,
+    queue: movies.map((m) => blockedMovie(m.id)),
+    hd: [
+      { ...item(1), title: 'A different display title' },
+      { ...item(3), Guid: [{ id: 'tmdb://3' }, { id: 'imdb://tt333' }] },
+      {
+        ...item(4),
+        Media: [{
+          id: 4,
+          Part: [
+            { file: '/plex/4-part-1.mkv' },
+            { file: '/plex/4-part-2.mkv', exists: false },
+          ],
+        }],
+      },
+      { ...item(5), Guid: [{ id: 'tmdb://555' }] },
+    ],
+  });
+  assertEquals(queuedMovieStatuses(), [
+    'available',
+    'missing',
+    'unverified',
+    'unverified',
+    'unverified',
+  ]);
+  assertEquals(calls.length, 4);
+  const defaults = await issues('?instance=1');
+  assertEquals(defaults.rows.map((r) => r.type === 'queue' && r.availability), ['missing']);
+  assertEquals(defaults.movies, 1);
+  assertEquals((await issues('?instance=1&type=unverified')).total, 3);
+  assertEquals((await issues('?instance=1&type=queue')).total, 5);
+  for (const status of ['pending', 'error']) {
+    withTransaction((db) => execute(db, 'UPDATE sync_log SET status=? WHERE id=1', status));
+    assertEquals((await issues('?instance=1')).total, 0);
+    assertEquals((await issues('?instance=1&type=unverified')).total, 5);
+  }
+});
+Deno.test('queue movie checks withhold absence for conflicting file evidence and unidentified owners', async () => {
+  reset();
+  const alternate = { ...item(99), Media: [{ id: 99, Part: [{ file: '/plex/1.mkv' }] }] };
+  await audit({
+    movies: [movie(1), { ...movie(2), tmdbId: 0 }],
+    queue: [1, 2, 3].map(blockedMovie),
+    hd: [alternate],
+  });
+  assertEquals(queuedMovieStatuses(), ['unverified', 'unverified', 'unverified']);
+});
+Deno.test('queue movie absence needs comparable identities across every mapped library and a complete audit', async () => {
+  reset();
+  withTransaction((db) =>
+    execute(db, "UPDATE arr_library_mappings SET arr_instance_id=1 WHERE library_key='4k'")
+  );
+  const queue = [blockedMovie(1)];
+  await audit({ queue, fourK: [item(1)] });
+  assertEquals(queuedMovieStatuses(), ['available']);
+  await audit({ queue, hd: [{ ...item(99), Guid: [] }] });
+  assertEquals(queuedMovieStatuses(), ['unverified']);
+  await audit({ queue });
+  assertEquals(queuedMovieStatuses(), ['missing']);
+  await audit({ scope: 'hd', queue });
+  const current = withTransaction((db) =>
+    rows(
+      db,
+      `SELECT 1 FROM missing_queue_incidents q JOIN missing_queue_checks c USING(instance_id)
+     WHERE q.instance_id=1 AND json_extract(q.movie_availability,'$.generation')=c.generation`,
+    )
+  );
+  assertEquals(current.length, 0);
+});
 async function page(query = '') {
   const res = await router.request('/' + query);
   assertEquals(res.status, 200);
@@ -467,7 +569,7 @@ Deno.test('shared Sonarr mapping does not offer library retries after a scoped s
     assertEquals(calls.filter((call) => call.startsWith('sonarr.invalid')), [
       'sonarr.invalid/base/api/v3/queue',
     ]);
-    const page = await issues('?instance=3');
+    const page = await issues('?instance=3&type=unverified');
     assertEquals(page.coverage.filter((c) => c.instanceId === 3).map((c) => [c.kind, c.complete]), [
       ['queue', true],
     ]);
@@ -529,7 +631,8 @@ Deno.test('unified incidents group across pages, count distinct members, isolate
   let page = await issues('?type=queue');
   assertEquals([page.total, page.episodes], [4, 120]);
   assertEquals(page.rows.map((r) => r.type === 'queue' ? r.members : null), [34, 60, 26, 0]);
-  assertEquals((await issues('?library=unassigned')).total, 4);
+  assertEquals((await issues('?library=unassigned')).total, 0);
+  assertEquals((await issues('?library=unassigned&type=unverified')).total, 4);
   assertEquals((await issues('?offset=50')).rows.length, 50);
   assertEquals(
     page.rows.every((r) =>
@@ -639,7 +742,7 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
     return Promise.resolve(Response.json(payload));
   };
   const plexCalls: string[] = [];
-  let truncated = false, foreign = false;
+  let truncated = false, foreign = false, differentTvdb = false, incompleteMedia = false;
   saveShow('b', 'Batman', 70);
   withTransaction((db) =>
     db.exec(
@@ -657,8 +760,13 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
         parentIndex: 3,
         parentRatingKey: 's',
         grandparentRatingKey: foreign ? 'unrelated' : 'b',
-        Guid: [{ id: malformed ? 'imdb://tt55' : 'tvdb://' + e.tvdbId }],
-        Media: [{ Part: [{ file: '/plex/' + e.id + '.mkv' }] }],
+        Guid: [{ id: malformed ? 'imdb://tt55' : 'tvdb://' + (differentTvdb ? 56789 : e.tvdbId) }],
+        Media: [{
+          Part: [
+            { file: '/plex/' + e.id + '.mkv' },
+            ...(incompleteMedia ? [{ file: '/plex/part2.mkv', accessible: false }] : []),
+          ],
+        }],
       })),
     plexCalls,
     () => truncated,
@@ -696,7 +804,18 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
   ]);
   let page = await issues('?instance=3');
   assertEquals(page.coverage.find((c) => c.libraryKey === 'tv')?.complete, true);
-  assertEquals(page.rows.every((r) => r.type === 'queue'), true);
+  assertEquals(page.rows.map((r) => r.type === 'queue' && r.availability), ['missing']);
+  assertEquals(page.episodes, 1);
+  differentTvdb = true;
+  await run();
+  assertEquals((await issues('?instance=3')).total, 0);
+  assertEquals((await issues('?instance=3&type=unverified')).total, 1);
+  differentTvdb = false;
+  incompleteMedia = true;
+  await run();
+  assertEquals((await issues('?instance=3')).total, 0);
+  assertEquals((await issues('?instance=3&type=unverified')).total, 1);
+  incompleteMedia = false;
   queued = false;
   await run();
   const pack = (await issues('?type=queue')).rows[0];
@@ -798,7 +917,8 @@ Deno.test('Selling Sunset retains an active import warning and hides a cleared e
   assertEquals((await issues('?type=queue')).total, 1);
   plexOnly = true;
   await run();
-  const visible = await issues('?instance=3');
+  assertEquals((await issues('?instance=3')).total, 0);
+  const visible = await issues('?instance=3&type=unverified');
   assertEquals(visible.rows.map((r) => r.type === 'queue' && r.release), [
     'MIGNON.2023.S01.COMPLETE',
   ]);

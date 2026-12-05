@@ -14,6 +14,7 @@ import type {
 import { missingFindingLabels } from '../../../../shared/missingContent.ts';
 import { configuration, execute, rows } from './store.ts';
 import { findingPredicate } from './query.ts';
+import { queueCoverage } from './queueAvailability.ts';
 import { checkQueue, managers } from './queue.ts';
 
 // These headings are display labels only. Manager identity and repair always use saved evidence.
@@ -84,32 +85,39 @@ export function listIssues(
     hideSetupLimitations: true,
     actionableMetadataOnly: !f.type,
   });
-  const cte =
-    `WITH mapped AS (SELECT arr_instance_id id, CASE WHEN count(*)=1 THEN min(library_key) END lib FROM arr_library_mappings WHERE server_id=? GROUP BY arr_instance_id),
+  const cte = `WITH ${queueCoverage},
  issues AS (SELECT f.type,f.title,f.instance_id instanceId,f.library_key libraryKey,CAST(f.movie_id AS TEXT) ref,f.first_seen firstSeen,f.last_seen lastSeen,f.dismissed,
- CASE WHEN s.status='complete' AND s.fingerprint=? THEN 0 ELSE 1 END stale,CASE WHEN f.type IN ('unable','version') THEN 2 ELSE 0 END priority,1 active
+ CASE WHEN s.status='complete' AND s.fingerprint=? THEN 0 ELSE 1 END stale,CASE WHEN f.type IN ('unable','version') THEN 2 ELSE 0 END priority,1 active,NULL availability
  FROM missing_findings f LEFT JOIN missing_audit_scopes s ON s.server_id=f.server_id AND s.instance_id=f.instance_id AND s.library_key=f.library_key WHERE ${movie.where}
  ${
-      f.type
-        ? ''
-        : "AND CASE WHEN f.type='unable' AND json_extract(f.evidence,'$.possiblePlexMovie') IS NOT NULL THEN json_extract(f.evidence,'$.possiblePlexMovie.conflictingId') IS NOT NULL ELSE 1 END"
-    }
- UNION ALL SELECT 'queue',q.title,q.instance_id,CASE WHEN json_array_length(q.members)>0 AND (a.type='radarr' OR q.series IS NOT NULL) THEN coalesce(mapped.lib,'') ELSE '' END,q.group_key,q.first_seen,coalesce(c.completed_at,q.last_seen),q.dismissed,CASE WHEN c.status='complete' AND c.revision=a.updated_at AND (q.verification IS NULL OR (json_array_length(q.verification,'$.members')=json_array_length(q.members) AND v.sync=json_extract(q.verification,'$.sync') AND v.fingerprint=? AND v.library=json_extract(q.verification,'$.library'))) THEN 0 ELSE 1 END,CASE WHEN json_array_length(q.verification,'$.catalogAvailable')=json_array_length(q.members) AND json_array_length(q.members)>0 AND json_array_length(q.verification,'$.catalogMissing')=0 THEN 3 WHEN (q.cleared_at IS NOT NULL OR q.verification IS NOT NULL) AND coalesce(json_array_length(q.verification,'$.outstanding'),0)=0 THEN 1 ELSE 0 END,q.cleared_at IS NULL
- FROM missing_queue_incidents q JOIN arr_instances a ON a.id=q.instance_id LEFT JOIN mapped ON mapped.id=a.id LEFT JOIN missing_queue_checks c ON c.instance_id=a.id LEFT JOIN missing_tv_scopes v ON v.instance=a.id AND v.library=mapped.lib WHERE a.server_id=? AND (q.cleared_at IS NULL OR (mapped.lib IS NOT NULL AND q.series IS NOT NULL AND json_array_length(q.members)>0 AND (q.verification IS NULL OR json_array_length(q.verification,'$.waiting')>0 OR json_array_length(q.verification,'$.members')<>json_array_length(q.members) OR v.fingerprint<>?))) AND NOT (q.cleared_at IS NOT NULL AND coalesce(json_extract(q.verification,'$.expectedOnly'),0)=1 AND json_array_length(q.members)=json_array_length(q.verification,'$.members') AND v.fingerprint IS ? AND v.library IS mapped.lib) AND (? OR q.dismissed=0)
+    f.type
+      ? ''
+      : "AND coalesce(json_extract(f.evidence,'$.diagnosis.code'),'')<>'import_pending' AND CASE WHEN f.type='unable' AND json_extract(f.evidence,'$.possiblePlexMovie') IS NOT NULL THEN json_extract(f.evidence,'$.possiblePlexMovie.conflictingId') IS NOT NULL ELSE 1 END"
+  }
+ UNION ALL SELECT 'queue',title,instance_id,CASE WHEN json_array_length(members)>0 AND (managerType='radarr' OR series IS NOT NULL) THEN coalesce(lib,'') ELSE '' END,group_key,first_seen,coalesce(completed_at,last_seen),dismissed,
+ CASE WHEN queueCurrent AND (coalesce(movie_availability,verification) IS NULL OR proofCurrent) THEN 0 ELSE 1 END,
+ CASE WHEN availability='available' THEN 3 WHEN cleared_at IS NOT NULL THEN 1 ELSE 0 END,cleared_at IS NULL,availability
+ FROM queueState WHERE (cleared_at IS NULL OR (lib IS NOT NULL AND series IS NOT NULL AND json_array_length(members)>0 AND (verification IS NULL OR json_array_length(verification,'$.waiting')>0 OR json_extract(verification,'$.members') IS NOT members OR tvFingerprint IS NOT tvHash)))
+ AND NOT (cleared_at IS NOT NULL AND coalesce(json_extract(verification,'$.expectedOnly'),0)=1 AND json_array_length(members)=json_array_length(verification,'$.members') AND tvFingerprint IS tvHash)
+ AND (? OR dismissed=0)
 ),
- filtered AS (SELECT * FROM issues WHERE ((?!='' AND active=1) OR priority<>3 OR stale<>0) AND (?='' OR type=?) AND (?='' OR instanceId=CAST(? AS INTEGER)) AND (?='' OR libraryKey=?))`;
+ filtered AS (SELECT * FROM issues WHERE ${
+    f.type === 'unverified'
+      ? "type='queue' AND availability='unverified'"
+      : f.type === 'queue'
+      ? "type='queue' AND (active OR availability<>'available')"
+      : f.type
+      ? 'type=?'
+      : "(type<>'queue' OR availability='missing')"
+  } AND (?='' OR instanceId=CAST(? AS INTEGER)) AND (?='' OR libraryKey=?))`;
   const args = [
     server,
     config.fingerprint,
+    tvHash,
+    config.fingerprint,
     ...movie.args,
-    tvHash,
-    server,
-    tvHash,
-    tvHash,
     Number(f.dismissed),
-    f.type,
-    f.type,
-    f.type,
+    ...(f.type && f.type !== 'unverified' && f.type !== 'queue' ? [f.type] : []),
     f.instance,
     f.instance,
     f.library,
@@ -127,6 +135,7 @@ export function listIssues(
       lastSeen: number;
       stale: number;
       dismissed: number;
+      availability: 'available' | 'missing' | 'unverified';
     }
   >(
     db,
@@ -145,7 +154,9 @@ export function listIssues(
     ? rows<{ episodes: number; movies: number }>(
       db,
       cte +
-        ` SELECT (SELECT count(*) FROM (SELECT DISTINCT i.instanceId,j.value FROM filtered i JOIN arr_instances a ON a.id=i.instanceId AND a.type='sonarr' JOIN missing_queue_incidents q ON i.type='queue' AND q.group_key=i.ref AND q.instance_id=i.instanceId JOIN json_each(q.members) j)) episodes,
+        ` SELECT (SELECT count(*) FROM (SELECT DISTINCT i.instanceId,j.value FROM filtered i JOIN arr_instances a ON a.id=i.instanceId AND a.type='sonarr' JOIN missing_queue_incidents q ON i.type='queue' AND q.group_key=i.ref AND q.instance_id=i.instanceId JOIN json_each(${
+          f.type ? 'q.members' : "q.verification,'$.catalogMissingIds'"
+        }) j)) episodes,
  (SELECT count(*) FROM (SELECT instanceId,CAST(ref AS INTEGER) FROM filtered WHERE type<>'queue' UNION SELECT i.instanceId,j.value FROM filtered i JOIN arr_instances a ON a.id=i.instanceId AND a.type='radarr' JOIN missing_queue_incidents q ON i.type='queue' AND q.group_key=i.ref AND q.instance_id=i.instanceId JOIN json_each(q.members) j)) movies`,
       ...args,
     )[0]
@@ -206,7 +217,7 @@ export function listIssues(
     const service = m.type === 'sonarr' ? 'Sonarr' : 'Radarr';
     const saved = verification ? JSON.parse(verification) : undefined;
     // Queue refreshes only add members. A larger pack invalidates the earlier episode breakdown.
-    const progress = saved?.members?.length === members ? saved : undefined;
+    const progress = !r.stale && saved?.members?.length === members ? saved : undefined;
     const { catalogAvailable, catalogMissing, ...importEvidence } = progress ?? {};
     const remaining = progress?.outstanding as string[] | undefined;
     const search = !!cleared_at && !progress?.catalogOnly && remaining?.length === 1 &&
@@ -232,6 +243,7 @@ export function listIssues(
         : {}),
       ...(show_lookup && !r.stale ? { showLookup: JSON.parse(show_lookup) } : {}),
       type: 'queue',
+      availability: r.availability,
       ...(tvLibraries.get(m.id) === null && members > 0 ? { sharedTvLibraries: true } : {}),
       service,
       release: r.title,
@@ -368,7 +380,8 @@ router.get('/', (c) => {
   const server = c.get('activeServerId');
   const { type = '', library = '', instance = '', offset = '0', dismissed } = c.req.query();
   if (
-    type && type !== 'queue' && !Object.hasOwn(missingFindingLabels, type) ||
+    type && type !== 'queue' && type !== 'unverified' &&
+      !Object.hasOwn(missingFindingLabels, type) ||
     instance && !/^\d+$/.test(instance) || !/^\d+$/.test(offset) || Number(offset) > 10000000
   ) return c.json({ error: 'Invalid filters' }, 400);
   const memberCounts = c.req.query('memberCounts') !== 'false';
@@ -405,6 +418,14 @@ router.post('/check', async (c) => {
   const m = withTransaction((db) => managers(db, server).find((m) => m.id === body.instanceId));
   if (!m) return c.notFound();
   const library = body.library;
+  const movieLibraries = m.type === 'radarr'
+    ? withTransaction((db) =>
+      configuration(db, server).mappings
+        .filter((mapping) => mapping.instance_id === m.id).map((mapping) => mapping.library_key)
+    )
+    : [];
+  const fullMovieCheck = !library && movieLibraries.length > 1;
+  const checkLibrary = library || (movieLibraries.length === 1 ? movieLibraries[0] : null);
   if (
     library &&
     (typeof library !== 'string' ||
@@ -417,9 +438,9 @@ router.post('/check', async (c) => {
   // Both global and mapped-library syncs already own a queue walk for this manager.
   // Starting another generation while they run invalidates the evidence they will publish.
   const pending = withTransaction((db) =>
-    rows<{ id: number }>(
+    rows<{ id: number; library_key: string | null }>(
       db,
-      `SELECT s.id FROM sync_log s WHERE s.server_id=? AND s.status='pending'
+      `SELECT s.id,s.library_key FROM sync_log s WHERE s.server_id=? AND s.status='pending'
       AND (s.library_key IS NULL OR EXISTS (SELECT 1 FROM arr_library_mappings map
         WHERE map.server_id=s.server_id AND map.arr_instance_id=? AND map.library_key=s.library_key))
       AND (? IS NULL OR s.library_key IS NULL OR s.library_key=?) LIMIT 1`,
@@ -429,8 +450,17 @@ router.post('/check', async (c) => {
       library || null,
     )[0]
   );
-  if (pending) return c.json({ complete: false, syncId: pending.id });
-  if (!library) {
+  if (pending) {
+    if (fullMovieCheck && pending.library_key !== null) {
+      return c.json({
+        complete: false,
+        message:
+          'A library sync is running. Check again after it finishes to verify all mapped movie libraries.',
+      });
+    }
+    return c.json({ complete: false, syncId: pending.id });
+  }
+  if (!checkLibrary && !fullMovieCheck) {
     const key = JSON.stringify([server, m.id, m.updated_at]);
     let task = running.get(key);
     if (!task) {
@@ -441,10 +471,12 @@ router.post('/check', async (c) => {
   }
   try {
     const { resolveActiveServer } = await import('../../integrations/plex/index.ts');
-    const { triggerLibrarySync } = await import('../sync/manager.ts');
+    const { triggerLibrarySync, triggerFullSync } = await import('../sync/manager.ts');
     const active = await resolveActiveServer();
     if (active.serverId !== server) return c.json({ error: 'Server changed' }, 409);
-    const result = triggerLibrarySync(active, library);
+    const result = fullMovieCheck
+      ? triggerFullSync(active)
+      : triggerLibrarySync(active, checkLibrary);
     if ('syncId' in result) return c.json({ complete: false, syncId: result.syncId });
     const joins = withTransaction((db) =>
       rows(
@@ -452,7 +484,7 @@ router.post('/check', async (c) => {
         "SELECT 1 FROM sync_log WHERE server_id=? AND id=? AND status='pending' AND (library_key IS NULL OR library_key=?)",
         server,
         result.conflict,
-        library,
+        checkLibrary,
       ).length > 0
     );
     return c.json(
@@ -498,37 +530,42 @@ router.get('/outcome', (c) => {
           : 'Catalog checked. The audit no longer reports this issue.',
       };
     }
+    const config = configuration(db, server);
     const row = rows<
       {
         cleared_at: number | null;
         verification: string | null;
         members: string;
-        complete: number;
-        fingerprint: string;
-        status: string;
-        revision: number;
-        updated_at: number;
+        availability: 'available' | 'missing' | 'unverified';
+        managerType: string;
+        queueCurrent: number;
+        lib: string | null;
       }
     >(
       db,
-      `SELECT q.cleared_at,q.verification,q.members,(s.sync=json_extract(q.verification,'$.sync')) complete,s.fingerprint,c.status,c.revision,a.updated_at FROM missing_queue_incidents q JOIN arr_instances a ON a.id=q.instance_id JOIN missing_queue_checks c ON c.instance_id=q.instance_id LEFT JOIN missing_tv_scopes s ON s.instance=a.id AND s.library=? WHERE a.server_id=? AND a.id=? AND q.group_key=?`,
-      id[3],
+      'WITH ' + queueCoverage +
+        ' SELECT cleared_at,verification,members,availability,managerType,queueCurrent,lib FROM queueState WHERE instance_id=? AND group_key=?',
       server,
+      config.fingerprint,
+      tvFingerprint(db, server, config.fingerprint),
       id[1],
       id[4],
     )[0];
-    if (!row || row.status !== 'complete' || row.revision !== row.updated_at) {
-      return { message: 'Queue coverage is incomplete.' };
-    }
+    if (!row?.queueCurrent) return { message: 'Queue coverage is incomplete.' };
     const v = row.verification ? JSON.parse(row.verification) : null;
     const memberCount = (JSON.parse(row.members) as number[]).length;
     const prefix = row.cleared_at !== null
       ? 'Warning cleared.'
       : 'The queue warning is still active.';
-    if (
-      !v || !row.complete || v.library !== id[3] || v.members.length !== memberCount ||
-      row.fingerprint !== tvFingerprint(db, server, configuration(db, server).fingerprint)
-    ) {
+    if (row.managerType === 'radarr') {
+      const detail = row.availability === 'available'
+        ? 'The movie is available in Plex.'
+        : row.availability === 'missing'
+        ? 'The movie is missing from the checked Plex libraries.'
+        : 'Plex availability has not been verified for this download.';
+      return { message: prefix + ' ' + detail };
+    }
+    if (!v || row.lib !== id[3] || row.availability === 'unverified') {
       return { message: prefix + ' Plex availability has not been verified for this download.' };
     }
     const available: string[] = v.catalogAvailable ?? v.available;

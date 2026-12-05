@@ -2,6 +2,7 @@ import type { QueueIssue } from "../../../../shared/missingIncidents.ts";
 export const pack: QueueIssue = {
   id: "pack",
   type: "queue",
+  availability: "missing",
   service: "Sonarr",
   instanceId: 1,
   libraryKey: "tv",

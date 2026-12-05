@@ -101,7 +101,7 @@ Deno.test('a growing pack cannot reuse earlier episode verification or a single-
   const { tvFingerprint } = await import('./tv.ts');
   withTransaction((db) => {
     db.exec(
-      "UPDATE arr_instances SET type='sonarr' WHERE id=1; UPDATE libraries SET type='show' WHERE key='hd'",
+      "UPDATE arr_instances SET type='sonarr' WHERE id=1; UPDATE libraries SET type='show' WHERE key='hd'; INSERT INTO sync_log(id,server_id,started_at,status,items_processed) VALUES(42,1,1,'success',0)",
     );
     const fingerprint = tvFingerprint(db, 1, configuration(db, 1).fingerprint);
     execute(
@@ -112,6 +112,8 @@ Deno.test('a growing pack cannot reuse earlier episode verification or a single-
     const verification = JSON.stringify({
       library: 'hd',
       sync: 42,
+      generation: 'original',
+      catalogMissingIds: [2],
       members: [1, 2],
       series: 'Matched show',
       available: ['S01E01'],
@@ -136,7 +138,8 @@ Deno.test('a growing pack cannot reuse earlier episode verification or a single-
   withTransaction((db) =>
     db.exec("UPDATE missing_queue_incidents SET members='[1,2,3]',cleared_at=NULL")
   );
-  const [issue] = (await (await router.request('/incidents')).json()).rows;
+  assertEquals((await (await router.request('/incidents')).json()).total, 0);
+  const [issue] = (await (await router.request('/incidents?type=unverified')).json()).rows;
   assertEquals([issue.members, issue.stale, issue.progress, issue.catalog, issue.searchEpisode], [
     3,
     true,
@@ -363,7 +366,32 @@ Deno.test('queue import revalidates the reviewed assignment and dispatches it on
         fingerprint,
       }),
     });
+  const setAvailability = (status: 'missing' | 'available') =>
+    withTransaction((db) => {
+      const fingerprint = configuration(db, 1).fingerprint;
+      execute(
+        db,
+        'UPDATE missing_queue_incidents SET movie_availability=? WHERE group_key=?',
+        JSON.stringify({ status, generation: 'original', fingerprint, sync: 12, checked: 1 }),
+        key,
+      );
+    });
   try {
+    const unknown = await request('review');
+    assertEquals((await unknown.json()).files, []);
+    assertEquals((await request('apply', 'old-preview')).status, 409);
+    withTransaction((db) => {
+      execute(
+        db,
+        "INSERT INTO sync_log(id,server_id,started_at,finished_at,status,items_processed) VALUES(12,1,1,2,'success',0)",
+      );
+      execute(
+        db,
+        "INSERT INTO missing_audit_scopes(server_id,instance_id,library_key,sync_id,fingerprint,attempted_at,status,completed_at) VALUES(1,1,'hd',12,?,1,'complete',2)",
+        configuration(db, 1).fingerprint,
+      );
+    });
+    setAvailability('missing');
     const review = await request('review');
     assertEquals(review.status, 200);
     const { files } = await review.json();
@@ -373,6 +401,11 @@ Deno.test('queue import revalidates the reviewed assignment and dispatches it on
     assertEquals(await (await router.request(poster)).text(), 'poster');
     assertEquals((await router.request(poster.replace(/17$/, '18'))).status, 404);
     const fingerprint = files[0].fingerprint;
+    setAvailability('available');
+    assertEquals((await (await request('review')).json()).files, []);
+    assertEquals((await request('apply', fingerprint)).status, 409);
+    assertEquals(commands.length, 0);
+    setAvailability('missing');
     candidate.movie.movieFileId = 42;
     assertEquals((await request('apply', fingerprint)).status, 409);
     assertEquals(commands.length, 0);
@@ -390,6 +423,93 @@ Deno.test('queue import revalidates the reviewed assignment and dispatches it on
         movieId: 17,
       }],
     }]);
+  } finally {
+    globalThis.fetch = previous;
+  }
+});
+
+Deno.test('Sonarr import offers only files whose assigned episodes are all missing from Plex', async () => {
+  setup();
+  const { decodeQueue } = await import('./queue.ts');
+  const { tvFingerprint } = await import('./tv.ts');
+  const records = [1, 2].map((id) => ({
+    id,
+    episodeId: id,
+    seriesId: 7,
+    downloadId: 'pack',
+    title: 'Example S01',
+    status: 'completed',
+    trackedDownloadState: 'importBlocked',
+    trackedDownloadStatus: 'warning',
+  }));
+  const key = decodeQueue(records[0], 'sonarr').key!;
+  withTransaction((db) => {
+    db.exec(`UPDATE arr_instances SET type='sonarr';
+      UPDATE libraries SET type='show';
+      INSERT INTO sync_log(id,server_id,started_at,finished_at,status,items_processed) VALUES(12,1,1,2,'success',0);`);
+    execute(
+      db,
+      "INSERT INTO missing_tv_scopes(instance,library,sync,fingerprint,complete,checked,reason) VALUES(1,'hd',12,?,1,2,'')",
+      tvFingerprint(db, 1, configuration(db, 1).fingerprint),
+    );
+    execute(
+      db,
+      "INSERT INTO missing_queue_incidents(instance_id,group_key,title,warning,members,series,download,first_seen,last_seen,verification) VALUES(1,?,?,'Title mismatch','[1,2]',7,'pack',1,1,?)",
+      key,
+      records[0].title,
+      JSON.stringify({
+        generation: 'original',
+        sync: 12,
+        library: 'hd',
+        members: [1, 2],
+        catalogAvailable: ['S01E01'],
+        catalogMissing: ['S01E02'],
+        catalogMissingIds: [2],
+      }),
+    );
+  });
+  const candidates = [[1], [2], [1, 2]].map((episodeIds) => ({
+    path: '/downloads/' + episodeIds.join('-') + '.mkv',
+    size: 1500,
+    downloadId: 'pack',
+    series: { id: 7, title: 'Example' },
+    episodes: episodeIds.map((id) => ({
+      id,
+      seriesId: 7,
+      seasonNumber: 1,
+      episodeNumber: id,
+      hasFile: false,
+    })),
+    quality: { quality: { id: 3 } },
+    languages: [],
+    rejections: [],
+  }));
+  const previous = globalThis.fetch;
+  globalThis.fetch = (input) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/queue')) {
+      return Promise.resolve(Response.json({ totalRecords: 2, records }));
+    }
+    if (url.pathname.endsWith('/manualimport')) return Promise.resolve(Response.json(candidates));
+    throw Error('Unexpected provider request');
+  };
+  try {
+    const res = await router.request('/queue-import/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        server: 1,
+        instance: 1,
+        id: JSON.stringify([1, 1, 'queue', 'hd', key]),
+      }),
+    });
+    assertEquals(res.status, 200);
+    const { files } = await res.json();
+    assertEquals(files.map((file: { fingerprint?: string }) => Boolean(file.fingerprint)), [
+      false,
+      true,
+      false,
+    ]);
   } finally {
     globalThis.fetch = previous;
   }
