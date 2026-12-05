@@ -112,10 +112,8 @@ export function QueueImportReview(
               eligible
                 ? (
                   <p>
-                    {row.service} proposes this assignment for the queued download.{" "}
-                    If the match looks right, choose <strong>Fix import</strong> to ask{" "}
-                    {row.service} to import this file as the{" "}
-                    {row.service === "Radarr" ? "movie" : "episodes"} shown.
+                    If the match looks right, select <strong>Fix import</strong>{" "}
+                    to queue the import in {row.service}.
                   </p>
                 )
                 : <p>{file.reason || "Review the assignment in the manager queue."}</p>

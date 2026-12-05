@@ -196,13 +196,6 @@
   border-inline-start: 3px solid var(--color-warning);
   background: color-mix(in srgb, var(--color-warning) 5%, transparent);
 }
-.missing-finding .queue-row-warning {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow-wrap: anywhere;
-}
 .queue-compare { display: grid; gap: .85rem; }
 .missing-evidence .queue-compare > h3 { margin: 0; color: var(--color-base-content); font-size: 1rem; }
 .queue-comparison-pair {

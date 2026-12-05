@@ -622,8 +622,6 @@ function FindingRow(
   const finding = movie
     ? findingPresentation(movie).label
     : issuePresentation(row, library).summary.replace(/\.$/, "");
-  const blocked = row.type === "queue" && !row.stale && !row.checkOnly &&
-    !row.progress && !row.catalog && !row.showLookup && row.warning;
   const tone = movie?.evidence.possiblePlexMovie?.conflictingId
     ? "metadata"
     : row.type === "metadata" && movie && !hasMovieMatchConflict(movie.evidence)
@@ -663,10 +661,8 @@ function FindingRow(
         <div className="missing-finding">
           <span className={`missing-kind is-${tone}`}>
             <span />
-            {blocked ? "Import blocked" : finding}
+            {finding}
           </span>
-          {blocked && <small className="queue-row-warning" title={row.warning}>{row.warning}
-          </small>}
         </div>
         <time
           className="missing-checked"
