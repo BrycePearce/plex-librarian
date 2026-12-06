@@ -1,5 +1,5 @@
 import type { SqliteClient } from '../../db/index.ts';
-import { fileHint, type MatchEvidence, type MovieEvidence, movieProviderIds } from './model.ts';
+import { fileHint, type MatchEvidence, type MovieEvidence } from './model.ts';
 import { type Mapping, rows } from './store.ts';
 
 export function titleHint(title: string) {
@@ -12,23 +12,29 @@ export function identityMask(tmdb: boolean, imdb: boolean) {
   return Number(tmdb) + 2 * Number(imdb);
 }
 
-export function queueMovieStatus(
+export function catalogIdsComparable(masks: Set<number> | undefined, mask: number) {
+  if (!mask) return false;
+  for (const other of masks ?? []) {
+    if (!(mask & other)) return false;
+  }
+  return true;
+}
+
+export function movieCatalogStatus(
   db: SqliteClient,
   sync: number,
   scopes: Mapping[],
   masks: Map<string, Set<number>>,
-  raw: Record<string, unknown>,
+  identity: Pick<MovieEvidence, 'tmdb' | 'imdb' | 'title'>,
   managed: MovieEvidence | null,
   comparablePath: (path: string | null, library: string) => string | null,
 ) {
-  const ids = movieProviderIds(raw);
+  const ids = { tmdb: identity.tmdb, imdb: identity.imdb };
   const mask = identityMask(!!ids.tmdb, !!ids.imdb);
   if (!mask) return 'unverified';
   let uncertain = false;
   for (const { library_key: library } of scopes) {
-    for (const other of masks.get(library) ?? []) {
-      if (!(mask & other)) uncertain = true;
-    }
+    if (!catalogIdsComparable(masks.get(library), mask)) uncertain = true;
     for (const [kind, value] of Object.entries(ids)) {
       if (!value) continue;
       const matches = rows<{ evidence: string }>(
@@ -55,7 +61,7 @@ export function queueMovieStatus(
     // Name similarity and file hints can veto absence but cannot establish presence.
     for (
       const [kind, value] of [
-        ['title', titleHint(String(raw.title))],
+        ['title', titleHint(identity.title)],
         ['fileHint', fileHint(managed?.path, managed?.sizeBytes)],
         ['path', managed?.path && comparablePath(managed.path, library)],
       ]

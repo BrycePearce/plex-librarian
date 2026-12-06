@@ -238,7 +238,8 @@ Deno.test('complete independent scopes, metadata evidence and version matching',
   const filtered = await page('?library=hd&type=metadata');
   assertEquals(filtered.counts, { missing: 0, metadata: 2, version: 0, unable: 0 });
   assertEquals(filtered.total, 2);
-  assertEquals((await issues('?library=hd')).rows.filter((r) => r.type === 'metadata').length, 1);
+  assertEquals((await issues('?library=hd')).rows.map((r) => r.type), ['missing']);
+  assertEquals((await issues('?library=hd&type=mismatch')).total, 1);
   withTransaction((db) =>
     execute(
       db,
@@ -1053,8 +1054,10 @@ Deno.test('unique filename and exact bytes suggest a Plex listing without upgrad
   assertEquals(first.evidence.matches, []);
   assertEquals(first.evidence.possiblePlexMovie?.ratingKey, '99');
   assertEquals(first.evidence.possiblePlexMovie?.conflictingId, 'tmdb');
-  assertEquals((await issues('?library=hd')).total, 1);
+  assertEquals((await issues('?library=hd')).total, 0);
+  assertEquals((await issues('?library=hd&type=mismatch')).total, 1);
   await audit({ movies: [raw], hd: [{ ...candidate, Guid: [] }] });
+  assertEquals((await issues('?library=hd&type=mismatch')).total, 0);
   assertEquals((await read()).evidence.possiblePlexMovie?.conflictingId, undefined);
   assertEquals((await issues('?library=hd')).total, 0);
   assertEquals((await issues('?library=hd&type=unable')).total, 1);
@@ -1063,4 +1066,24 @@ Deno.test('unique filename and exact bytes suggest a Plex listing without upgrad
   candidate.Media[0].Part![0].size = 12346;
   await audit({ movies: [raw], hd: [candidate] });
   assertEquals((await read()).evidence.possiblePlexMovie, undefined);
+});
+
+Deno.test('an unrelated unmapped path does not hide an identifiable catalog gap', async () => {
+  reset();
+  const raw = movie(1);
+  Object.assign(raw.movieFile, { size: 12345 });
+  const unrelated = item(99);
+  unrelated.Media = [{ Part: [{ file: '/other/99.mkv', size: 9876 }] }];
+  const count = async () => (await issues('?library=hd')).total;
+  await audit({ movies: [raw], hd: [unrelated] });
+  assertEquals(await count(), 1);
+  for (
+    const plausible of [{ ...unrelated, Guid: [] }, { ...unrelated, title: raw.title }, {
+      ...unrelated,
+      Media: [{ Part: [{ file: '/other/1.mkv', size: 12345 }] }],
+    }]
+  ) {
+    await audit({ movies: [raw], hd: [plausible] });
+    assertEquals(await count(), 0);
+  }
 });

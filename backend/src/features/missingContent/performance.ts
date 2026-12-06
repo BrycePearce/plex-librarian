@@ -15,6 +15,8 @@ const scale = Math.max(1, Number(Deno.args[0] || 1));
 const totalPlex = 2775 * scale;
 const totalRadarr = 2899 * scale;
 const managed = 2636 * scale;
+// Exercise the imported-movie fallback on half of a fully identifiable catalog.
+const catalogGaps = Deno.args.includes('--catalog-gaps');
 const blocked = Math.min(totalRadarr, 20000, Math.max(0, Math.trunc(Number(Deno.args[1]) || 0)));
 withTransaction((db) =>
   db.exec(`
@@ -30,15 +32,25 @@ withTransaction((db) =>
 );
 let plexPages = 0, radarrCalls = 0, responseBytes = 0;
 function raw(i: number): PlexRawMetadata {
+  if (catalogGaps && i % 2 === 0) i += totalRadarr;
   return {
     ratingKey: String(i),
     type: 'movie',
     title: `Fixture movie ${i}`,
     year: 2000,
-    Guid: i <= 13 ? [] : [{ id: `tmdb://${i <= 39 ? i + 1000000 : i}` }],
+    Guid: catalogGaps
+      ? [{ id: `tmdb://${i}` }]
+      : i <= 13
+      ? []
+      : [{ id: `tmdb://${i <= 39 ? i + 1000000 : i}` }],
     Media: [{
       id: i,
-      Part: [{ file: `/plex/${i > 39 && i <= 47 ? 'alternate-' : ''}${i}.mkv`, size: 1000000000 }],
+      Part: [{
+        file: catalogGaps
+          ? `/${i === 1 ? 'outside' : 'plex'}/${i}.mkv`
+          : `/plex/${i > 39 && i <= 47 ? 'alternate-' : ''}${i}.mkv`,
+        size: 1000000000,
+      }],
     }],
   };
 }
@@ -138,6 +150,7 @@ const fetcher = ((input: RequestInfo | URL) => {
             id: i,
             movieId: i,
             path: `/arr/${i}.mkv`,
+            ...(catalogGaps ? { size: 1000000000 } : {}),
             dateAdded: '2020-01-01T00:00:00Z',
           },
           overview: 'A realistic metadata description. '.repeat(170),
@@ -279,6 +292,7 @@ console.log(
         totalRadarr,
         managed,
         blocked,
+        catalogGaps,
         networkLatency: 'none; generated response stream',
         physicalVerification: false,
       },

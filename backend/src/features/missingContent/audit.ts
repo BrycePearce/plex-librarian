@@ -18,11 +18,17 @@ import {
   fileHint,
   type MatchEvidence,
   type MovieEvidence,
+  movieProviderIds,
   providerIds,
   trustedPath,
 } from './model.ts';
 import { readMovies } from './inventory.ts';
-import { identityMask, queueMovieStatus, titleHint } from './queueMovies.ts';
+import {
+  catalogIdsComparable,
+  identityMask,
+  movieCatalogStatus,
+  titleHint,
+} from './queueMovies.ts';
 import { clearStage, configuration, execute, type Mapping, rows } from './store.ts';
 
 export interface AuditSink {
@@ -419,7 +425,11 @@ export async function withMissingAudit<T>(
               : [],
           );
           let batch: Array<
-            { movie: MovieEvidence | null; id: number; queued?: Record<string, unknown> }
+            {
+              movie: MovieEvidence | null;
+              id: number;
+              queued?: Pick<MovieEvidence, 'tmdb' | 'imdb' | 'title'>;
+            }
           > = [];
           const flush = () => {
             withTransaction((db) => {
@@ -432,7 +442,7 @@ export async function withMissingAudit<T>(
                   id,
                   movie ? JSON.stringify(movie) : null,
                   queued
-                    ? queueMovieStatus(
+                    ? movieCatalogStatus(
                       db,
                       syncId,
                       eligible,
@@ -453,7 +463,7 @@ export async function withMissingAudit<T>(
             controller.signal,
             async (movie, id, raw) => {
               const queued = owners.has(id)
-                ? { title: raw.title, tmdbId: raw.tmdbId, imdbId: raw.imdbId }
+                ? { title: String(raw.title), ...movieProviderIds(raw) }
                 : undefined;
               batch.push({ movie, id, queued });
               if (batch.length >= 100) {
@@ -525,7 +535,7 @@ export async function withMissingAudit<T>(
                     movie.id,
                   ).length > 0;
                   const comparable = !!path;
-                  const finding = classify(movie, matches, comparable, allPaths, pending, now);
+                  let finding = classify(movie, matches, comparable, allPaths, pending, now);
                   if (finding) {
                     const hint = finding.diagnosis.code === 'evidence_incomplete' && !matches.length
                       ? fileHint(movie.path, movie.sizeBytes)
@@ -539,6 +549,35 @@ export async function withMissingAudit<T>(
                         hint,
                       )
                       : [];
+                    // The first pass already checked IDs and managed path. Reuse those results
+                    // and the filename/size candidates; only the title still needs an indexed probe.
+                    if (
+                      hint && !candidates.length && verifyQueue && allMapped.length === 1 &&
+                      comparable && !allPaths &&
+                      catalogIdsComparable(
+                        identityMasks.get(scope.library_key),
+                        identityMask(!!movie.tmdb, !!movie.imdb),
+                      )
+                    ) {
+                      const title = titleHint(movie.title);
+                      if (
+                        !title ||
+                        !rows(
+                          db,
+                          "SELECT 1 FROM missing_stage_keys WHERE sync_id=? AND library_key=? AND kind='title' AND value=? LIMIT 1",
+                          syncId,
+                          scope.library_key,
+                          title,
+                        ).length
+                      ) {
+                        finding = {
+                          type: 'missing',
+                          diagnosis: { code: 'missing_from_plex' },
+                          reason:
+                            'The completed Plex catalog has comparable movie IDs for every entry. No movie ID, title, managed path or filename and size matched the imported movie.',
+                        };
+                      }
+                    }
                     let possiblePlexMovie;
                     if (candidates.length === 1) {
                       const candidate = JSON.parse(

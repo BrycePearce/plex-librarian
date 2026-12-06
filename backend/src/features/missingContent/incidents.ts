@@ -78,21 +78,21 @@ export function listIssues(
   const tvHash = tvFingerprint(db, server, config.fingerprint);
   const instances = managers(db, server);
   const movie = findingPredicate(db, server, {
-    type: '',
+    type: f.type ? '' : 'missing',
     instance: 0,
     library: '',
     includeDismissed: f.dismissed,
     hideSetupLimitations: true,
-    actionableMetadataOnly: !f.type,
+    actionableMetadataOnly: f.type === 'mismatch',
   });
   const cte = `WITH ${queueCoverage},
  issues AS (SELECT f.type,f.title,f.instance_id instanceId,f.library_key libraryKey,CAST(f.movie_id AS TEXT) ref,f.first_seen firstSeen,f.last_seen lastSeen,f.dismissed,
  CASE WHEN s.status='complete' AND s.fingerprint=? THEN 0 ELSE 1 END stale,CASE WHEN f.type IN ('unable','version') THEN 2 ELSE 0 END priority,1 active,NULL availability
  FROM missing_findings f LEFT JOIN missing_audit_scopes s ON s.server_id=f.server_id AND s.instance_id=f.instance_id AND s.library_key=f.library_key WHERE ${movie.where}
  ${
-    f.type
-      ? ''
-      : "AND coalesce(json_extract(f.evidence,'$.diagnosis.code'),'')<>'import_pending' AND CASE WHEN f.type='unable' AND json_extract(f.evidence,'$.possiblePlexMovie') IS NOT NULL THEN json_extract(f.evidence,'$.possiblePlexMovie.conflictingId') IS NOT NULL ELSE 1 END"
+    f.type === 'mismatch'
+      ? "AND (f.type='metadata' OR (f.type='unable' AND json_extract(f.evidence,'$.possiblePlexMovie.conflictingId') IS NOT NULL))"
+      : ''
   }
  UNION ALL SELECT 'queue',title,instance_id,CASE WHEN json_array_length(members)>0 AND (managerType='radarr' OR series IS NOT NULL) THEN coalesce(lib,'') ELSE '' END,group_key,first_seen,coalesce(completed_at,last_seen),dismissed,
  CASE WHEN queueCurrent AND (coalesce(movie_availability,verification) IS NULL OR proofCurrent) THEN 0 ELSE 1 END,
@@ -106,9 +106,11 @@ export function listIssues(
       ? "type='queue' AND availability='unverified'"
       : f.type === 'queue'
       ? "type='queue' AND (active OR availability<>'available')"
+      : f.type === 'mismatch'
+      ? "type IN ('metadata','unable')"
       : f.type
       ? 'type=?'
-      : "(type<>'queue' OR availability='missing')"
+      : "(stale=0 AND (type='missing' OR availability='missing'))"
   } AND (?='' OR instanceId=CAST(? AS INTEGER)) AND (?='' OR libraryKey=?))`;
   const args = [
     server,
@@ -117,7 +119,9 @@ export function listIssues(
     config.fingerprint,
     ...movie.args,
     Number(f.dismissed),
-    ...(f.type && f.type !== 'unverified' && f.type !== 'queue' ? [f.type] : []),
+    ...(f.type && f.type !== 'unverified' && f.type !== 'queue' && f.type !== 'mismatch'
+      ? [f.type]
+      : []),
     f.instance,
     f.instance,
     f.library,
@@ -380,7 +384,7 @@ router.get('/', (c) => {
   const server = c.get('activeServerId');
   const { type = '', library = '', instance = '', offset = '0', dismissed } = c.req.query();
   if (
-    type && type !== 'queue' && type !== 'unverified' &&
+    type && type !== 'queue' && type !== 'unverified' && type !== 'mismatch' &&
       !Object.hasOwn(missingFindingLabels, type) ||
     instance && !/^\d+$/.test(instance) || !/^\d+$/.test(offset) || Number(offset) > 10000000
   ) return c.json({ error: 'Invalid filters' }, 400);

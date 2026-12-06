@@ -305,7 +305,7 @@ export function MissingContentView(
                   value={filters.type}
                   onChange={(event) => change({ type: event.target.value })}
                 >
-                  <option value="">Active findings</option>
+                  <option value="">Verified missing content</option>
                   {issueTypes.map(([value, label]) => (
                     <option key={value} value={value}>{label}</option>
                   ))}
@@ -415,7 +415,7 @@ export function MissingContentView(
                       ? "No matching issues"
                       : incomplete.length
                       ? "No saved issues"
-                      : "No verified issues"}
+                      : "No verified missing content"}
                   </h2>
                   {(filtered || incomplete.length > 0) && (
                     <p>
@@ -588,6 +588,11 @@ export function MissingContentView(
 }
 
 const issueTypes = [
+  [
+    "mismatch",
+    "Possible movie mismatches",
+    "Plex and Radarr may identify the same file as different movies.",
+  ],
   [
     "unverified",
     "Needs verification",
