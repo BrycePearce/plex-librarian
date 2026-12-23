@@ -163,6 +163,25 @@ export class ArrApiError extends Error {
   }
 }
 
+/** Consumers can classify validation failures without copying provider error text. */
+export class SonarrValidationError extends ArrApiError {
+  constructor(
+    readonly code:
+      | 'SONARR_SERIES_IDENTITY'
+      | 'SONARR_SNAPSHOT_INVALID'
+      | 'SONARR_SNAPSHOT_LIMIT'
+      | 'SONARR_EPISODE_INVALID'
+      | 'SONARR_FILE_INVALID'
+      | 'SONARR_FILE_MISSING'
+      | 'SONARR_RESPONSE_LIMIT'
+      | 'SONARR_RESPONSE_INVALID',
+    message: string,
+    readonly episodeId?: number,
+  ) {
+    super(message);
+  }
+}
+
 export function normalizeArrUrl(raw: string): string {
   const parsed = new URL(raw.trim());
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
@@ -301,6 +320,15 @@ export class ArrClient {
     return result;
   }
 
+  private responseError(
+    code: 'SONARR_RESPONSE_LIMIT' | 'SONARR_RESPONSE_INVALID',
+    message: string,
+  ) {
+    return this.type === 'sonarr'
+      ? new SonarrValidationError(code, message)
+      : new ArrApiError(message);
+  }
+
   private async boundedRequest<T>(
     path: string,
     maxBytes: number,
@@ -330,7 +358,8 @@ export class ArrClient {
         );
       }
       if (!response.body) {
-        throw new ArrApiError(
+        throw this.responseError(
+          'SONARR_RESPONSE_INVALID',
           `${this.type === 'radarr' ? 'Radarr' : 'Sonarr'} returned an empty ${description}`,
         );
       }
@@ -343,7 +372,8 @@ export class ArrClient {
         total += next.value.byteLength;
         if (total > maxBytes) {
           controller.abort();
-          throw new ArrApiError(
+          throw this.responseError(
+            'SONARR_RESPONSE_LIMIT',
             `${
               this.type === 'radarr' ? 'Radarr' : 'Sonarr'
             } ${description} exceeded the ${maxBytes}-byte safety limit`,
@@ -360,7 +390,8 @@ export class ArrClient {
       try {
         return JSON.parse(new TextDecoder().decode(bytes)) as T;
       } catch {
-        throw new ArrApiError(
+        throw this.responseError(
+          'SONARR_RESPONSE_INVALID',
           `${this.type === 'radarr' ? 'Radarr' : 'Sonarr'} returned malformed ${description}`,
         );
       }
@@ -646,14 +677,20 @@ export class ArrClient {
       typeof series.tvdbId !== 'number' || !Number.isSafeInteger(series.tvdbId) ||
       series.tvdbId <= 0
     ) {
-      throw new ArrApiError('Unconfirmed tracked series identity');
+      throw new SonarrValidationError(
+        'SONARR_SERIES_IDENTITY',
+        'Unconfirmed tracked series identity',
+      );
     }
     return { id, title: series.title, tvdbId: series.tvdbId, titleSlug: series.titleSlug };
   }
 
   async sonarrSeriesSnapshot(seriesId: number): Promise<SonarrSeriesSnapshot> {
     if (this.type !== 'sonarr' || !Number.isSafeInteger(seriesId) || seriesId <= 0) {
-      throw new ArrApiError('A positive Sonarr series ID is required');
+      throw new SonarrValidationError(
+        'SONARR_SERIES_IDENTITY',
+        'A positive Sonarr series ID is required',
+      );
     }
     const [episodePayload, filePayload] = await Promise.all([
       this.boundedRequest<unknown>(
@@ -668,13 +705,17 @@ export class ArrClient {
       ),
     ]);
     if (!Array.isArray(episodePayload) || !Array.isArray(filePayload)) {
-      throw new ArrApiError('Sonarr returned an unsupported series snapshot');
+      throw new SonarrValidationError(
+        'SONARR_SNAPSHOT_INVALID',
+        'Sonarr returned an unsupported series snapshot',
+      );
     }
     if (
       episodePayload.length > SONARR_SERIES_SNAPSHOT_MAX_RECORDS ||
       filePayload.length > SONARR_SERIES_SNAPSHOT_MAX_RECORDS
     ) {
-      throw new ArrApiError(
+      throw new SonarrValidationError(
+        'SONARR_SNAPSHOT_LIMIT',
         `Sonarr series snapshot exceeded the ${SONARR_SERIES_SNAPSHOT_MAX_RECORDS}-record safety limit`,
       );
     }
@@ -682,7 +723,10 @@ export class ArrClient {
     const coordinates = new Set<string>();
     const episodes = episodePayload.map((raw): SonarrSeriesEpisode => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        throw new ArrApiError('Sonarr returned a malformed episode snapshot record');
+        throw new SonarrValidationError(
+          'SONARR_EPISODE_INVALID',
+          'Sonarr returned a malformed episode snapshot record',
+        );
       }
       const value = raw as Record<string, unknown>;
       const id = Number(value.id);
@@ -698,7 +742,11 @@ export class ArrClient {
         !Number.isSafeInteger(episodeFileId) || episodeFileId < 0 ||
         typeof value.monitored !== 'boolean' || episodeIds.has(id) || coordinates.has(coordinate)
       ) {
-        throw new ArrApiError('Sonarr returned conflicting or malformed episode identities');
+        throw new SonarrValidationError(
+          'SONARR_EPISODE_INVALID',
+          'Sonarr returned conflicting or malformed episode identities',
+          Number.isSafeInteger(id) && id > 0 ? id : undefined,
+        );
       }
       episodeIds.add(id);
       coordinates.add(coordinate);
@@ -725,7 +773,10 @@ export class ArrClient {
     const fileIds = new Set<number>();
     const files = filePayload.map((raw): SonarrSeriesEpisodeFile => {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-        throw new ArrApiError('Sonarr returned a malformed EpisodeFile snapshot record');
+        throw new SonarrValidationError(
+          'SONARR_FILE_INVALID',
+          'Sonarr returned a malformed EpisodeFile snapshot record',
+        );
       }
       const value = raw as Record<string, unknown>;
       const id = Number(value.id);
@@ -738,7 +789,11 @@ export class ArrClient {
         !Number.isSafeInteger(id) || id <= 0 || fileIds.has(id) || actualSeriesId !== seriesId ||
         !normalized || !relativePath || !Number.isSafeInteger(size) || size <= 0
       ) {
-        throw new ArrApiError('Sonarr returned conflicting or malformed EpisodeFile identities');
+        throw new SonarrValidationError(
+          'SONARR_FILE_INVALID',
+          'Sonarr returned conflicting or malformed EpisodeFile identities',
+          owners.get(id)?.[0],
+        );
       }
       fileIds.add(id);
       return {
@@ -753,8 +808,14 @@ export class ArrClient {
         episodeIds: [...(owners.get(id) ?? [])].sort((a, b) => a - b),
       };
     });
-    if ([...owners.keys()].some((id) => !fileIds.has(id))) {
-      throw new ArrApiError('Sonarr episode snapshot references a missing EpisodeFile');
+    for (const [fileId, episodeIds] of owners) {
+      if (!fileIds.has(fileId)) {
+        throw new SonarrValidationError(
+          'SONARR_FILE_MISSING',
+          'Sonarr episode snapshot references a missing EpisodeFile',
+          episodeIds[0],
+        );
+      }
     }
     return { episodes, files };
   }

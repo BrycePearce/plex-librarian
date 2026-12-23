@@ -1,4 +1,5 @@
 import { normalizeArrUrl } from '../../integrations/arr/client.ts';
+import { seriesCoverage } from './tvAuditError.ts';
 import { trackedPack, tvFingerprint, tvLibraryByManager } from './tv.ts';
 import { Hono } from 'hono';
 import { type SqliteClient, withTransaction } from '../../db/index.ts';
@@ -331,14 +332,17 @@ export function listIssues(
         instance,
         library,
       )[0];
+    const current = c?.fingerprint === tvHash ? c : undefined;
     coverage.push({
       instanceId: instance,
       label,
       kind: 'catalog',
       libraryKey: library,
-      complete: !!c?.complete && c.fingerprint === tvHash,
-      checked: c?.checked ?? null,
-      reason: c?.reason || 'Run a library sync for episode verification.',
+      complete: !!current?.complete,
+      checked: current?.checked ?? null,
+      ...seriesCoverage(
+        current?.complete ? '' : current?.reason || 'Run a library sync for episode verification.',
+      ),
     });
   }
   for (const map of config.mappings) {

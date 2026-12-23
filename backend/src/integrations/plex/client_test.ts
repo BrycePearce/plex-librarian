@@ -3,8 +3,184 @@ import {
   extractExternalIds,
   mapActiveSessions,
   PlexClient,
+  PlexInventoryError,
   PlexSyncReadTimeout,
+  PlexTrackedShowError,
+  trackedTvdbId,
 } from './client.ts';
+
+Deno.test('tracked TVDB identities distinguish legacy show IDs from episode IDs', () => {
+  const show = {
+    ratingKey: '5',
+    title: 'Example',
+    type: 'show',
+    guid: 'com.plexapp.agents.thetvdb://77?lang=en',
+  };
+  assertEquals(trackedTvdbId(show), 77);
+  const episode = { ...show, type: 'episode', guid: 'com.plexapp.agents.thetvdb://77/1/1?lang=en' };
+  assertEquals(trackedTvdbId(episode), undefined);
+  assertEquals(trackedTvdbId({ ...episode, Guid: [{ id: 'tvdb://901' }] }), 901);
+});
+
+Deno.test('tracked shows batch missing TVDB IDs and verify episode ownership before accepting details', async () => {
+  const show = { type: 'show', ratingKey: '5', librarySectionID: 1, Guid: [{ id: 'tvdb://77' }] };
+  const episodes = [1, 2, 3].map((index) => ({
+    type: 'episode',
+    ratingKey: String(100 + index),
+    librarySectionID: 1,
+    grandparentRatingKey: '5',
+    parentRatingKey: '6',
+    parentIndex: 0,
+    index,
+    guid: 'plex://episode/' + index,
+    Media: [{ Part: [{ file: '/listed/' + index }] }],
+    Guid: [{ id: index === 2 ? 'tvdb://902' : 'imdb://tt' + index }],
+  }));
+  const details = [episodes[2], episodes[0]].map((e) => ({
+    ...e,
+    Media: [],
+    Guid: [{ id: 'tvdb://' + (900 + e.index) }],
+  }));
+  const calls: string[] = [];
+  const read = (records: unknown[], listing: unknown[] = episodes) => {
+    calls.length = 0;
+    const client = new PlexClient('http://fixture.invalid', 'token', undefined, (input) => {
+      const url = new URL(String(input));
+      calls.push(url.pathname);
+      assertEquals(url.searchParams.get('includeGuids'), '1');
+      const Metadata = url.pathname.endsWith('/5')
+        ? [show]
+        : url.pathname.endsWith('/allLeaves')
+        ? listing
+        : records;
+      return Promise.resolve(
+        Response.json({
+          MediaContainer: { Metadata, size: Metadata.length, totalSize: Metadata.length },
+        }),
+      );
+    });
+    return Array.fromAsync(client.trackedShowPages('1', '5', 77, 10, new AbortController().signal));
+  };
+  const pages = await read(details);
+  assertEquals(calls, [
+    '/library/metadata/5',
+    '/library/metadata/5/allLeaves',
+    '/library/metadata/101,103',
+  ]);
+  assertEquals(pages[1].page.map(trackedTvdbId), [901, 902, 903]);
+  assertEquals(pages[1].page.map((e) => e.Media), episodes.map((e) => e.Media));
+  await read([], pages[1].page);
+  assertEquals(calls.length, 2);
+  for (
+    const records of [
+      [details[0]],
+      [details[0], details[0]],
+      ...[
+        { ratingKey: '999' },
+        { librarySectionID: 2 },
+        { grandparentRatingKey: '9' },
+        { parentRatingKey: '9' },
+        { parentIndex: 1 },
+        { index: 9 },
+        { guid: 'plex://episode/other' },
+        { type: 'show' },
+      ].map((change) => [details[0], { ...details[1], ...change }]),
+    ]
+  ) {
+    assertEquals(
+      (await assertRejects(() => read(records), PlexTrackedShowError)).code,
+      'PLEX_EPISODE_DETAILS',
+    );
+  }
+  const missing = await assertRejects(() => read([details[0], episodes[0]]), PlexTrackedShowError);
+  assertEquals([missing.code, missing.ratingKey], ['PLEX_TVDB_MISSING', '101']);
+  const conflict = await assertRejects(
+    () => read([], [{ ...episodes[0], Guid: [{ id: 'tvdb://901' }, { id: 'tvdb://902' }] }]),
+    PlexTrackedShowError,
+  );
+  assertEquals(conflict.code, 'PLEX_TVDB_CONFLICT');
+  assertEquals(calls.length, 2);
+});
+
+Deno.test('tracked show validation distinguishes failed checks and exposes only numeric episode context', async () => {
+  const show = {
+    type: 'show',
+    ratingKey: '5',
+    librarySectionID: '1',
+    Guid: [{ id: 'tvdb://77' }],
+  };
+  const parent = { size: 1, Metadata: [show] };
+  const foreign = {
+    type: 'episode',
+    ratingKey: '101',
+    grandparentRatingKey: '6',
+    parentIndex: 0,
+    index: 3,
+    title: 'private',
+  };
+  const failure = (episodes: unknown, series: unknown = parent) => {
+    const client = new PlexClient(
+      'http://fixture.invalid',
+      'token',
+      undefined,
+      (url) =>
+        Promise.resolve(Response.json({
+          MediaContainer: String(url).includes('/allLeaves') ? episodes : series,
+        })),
+    );
+    return assertRejects(
+      () =>
+        Array.fromAsync(client.trackedShowPages('1', '5', 77, 10, new AbortController().signal)),
+      PlexTrackedShowError,
+    );
+  };
+  assertEquals((await failure({}, { size: 0 })).code, 'PLEX_SHOW_IDENTITY');
+  assertEquals((await failure({ totalSize: 11 })).code, 'PLEX_EPISODE_BUDGET');
+  assertEquals((await failure({ size: 0, totalSize: 1 })).code, 'PLEX_PAGE_INCOMPLETE');
+  const unrelated = await failure({ size: 1, totalSize: 1, Metadata: [foreign] });
+  assertEquals([unrelated.code, unrelated.ratingKey, unrelated.season, unrelated.episode], [
+    'PLEX_EPISODE_UNRELATED',
+    '101',
+    0,
+    3,
+  ]);
+  const malformed = await failure({
+    size: 1,
+    totalSize: 1,
+    Metadata: [{ ...foreign, ratingKey: '/private', index: 'private', parentIndex: -1 }],
+  });
+  assertEquals(malformed.code, 'PLEX_EPISODE_UNRELATED');
+  assertEquals([malformed.ratingKey, malformed.season, malformed.episode], [
+    undefined,
+    undefined,
+    undefined,
+  ]);
+  assertEquals(JSON.stringify(malformed).includes('private'), false);
+});
+
+Deno.test('tracked show reads distinguish invalid HTTP 200 bodies without exposing their contents', async () => {
+  for (
+    const [body, code] of [
+      [null, 'PLEX_RESPONSE_EMPTY'],
+      ['', 'PLEX_RESPONSE_EMPTY'],
+      ['private response', 'PLEX_RESPONSE_INVALID'],
+      [new Uint8Array(8 * 1024 * 1024 + 1), 'PLEX_RESPONSE_LIMIT'],
+    ] as const
+  ) {
+    const client = new PlexClient(
+      'http://fixture.invalid',
+      'token',
+      undefined,
+      () => Promise.resolve(new Response(body)),
+    );
+    const error = await assertRejects(
+      () => client.trackedShowPages('1', '5', 77, 10, new AbortController().signal).next(),
+      PlexInventoryError,
+    );
+    assertEquals(error.code, code);
+    assertEquals(error.message.includes('private'), false);
+  }
+});
 
 Deno.test('sync retries a timed-out inventory body and yields the recovered page once', async () => {
   const offsets: string[] = [];

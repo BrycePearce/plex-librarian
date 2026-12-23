@@ -1,3 +1,5 @@
+import { numericPlexKey, type TvAuditContext, TvAuditError, tvDiagnostic } from './tvAuditError.ts';
+import { TV_AUDIT_LIMITS } from './tvAuditLimits.ts';
 import { publishShowLookups, stageLocalShowTitles, unmatchedTitleKeys } from './showLookup.ts';
 import {
   compareTv,
@@ -272,17 +274,22 @@ export async function withMissingAudit<T>(
             syncCompleted && identityOK && queue.complete && library &&
             tvDone.has(library) && generationCurrent()
           ) {
+            const context: TvAuditContext = { stage: 'AUDIT_INTERNAL' };
+            const deadline = AbortSignal.any([
+              signal,
+              AbortSignal.timeout(TV_AUDIT_LIMITS.seconds * 1000),
+            ]);
             try {
               const ids = withTransaction((db) =>
                 rows<{ series: number }>(
                   db,
-                  `SELECT DISTINCT series FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} LIMIT 13`,
+                  `SELECT DISTINCT series FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} LIMIT ?`,
                   instance.id,
+                  TV_AUDIT_LIMITS.series + 1,
                 )
               );
               if (!ids.length) continue;
-              if (ids.length > 12) throw Error('Tracked series coverage exceeds budget');
-              const deadline = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+              if (ids.length > TV_AUDIT_LIMITS.series) throw new TvAuditError('SERIES_LIMIT');
               const arr = new ArrClient(
                 'sonarr',
                 instance.url,
@@ -290,7 +297,7 @@ export async function withMissingAudit<T>(
                 (url, init) => fetchImpl(url, { ...init, redirect: 'error', signal: deadline }),
               );
               const series: TrackedSeries[] = [];
-              let remaining = 20000;
+              let remaining: number = TV_AUDIT_LIMITS.episodes;
               withTransaction((db) => {
                 execute(
                   db,
@@ -306,7 +313,14 @@ export async function withMissingAudit<T>(
                 );
               });
               for (const { series: id } of ids) {
+                context.series = { id };
+                context.stage = 'SONARR_IDENTITY_READ';
                 const target = await arr.sonarrSeriesIdentity(id);
+                context.series = target;
+                context.stage = 'AUDIT_INTERNAL';
+                if (series.some((s) => s.tvdbId === target.tvdbId)) {
+                  throw new TvAuditError('SONARR_SERIES_IDENTITY');
+                }
                 const matches = withTransaction((db) =>
                   rows<{ rating_key: string }>(
                     db,
@@ -316,7 +330,12 @@ export async function withMissingAudit<T>(
                     library,
                   )
                 );
-                if (matches.length !== 1) throw Error('Tracked show identity unconfirmed');
+                if (matches.length !== 1) {
+                  throw new TvAuditError(
+                    matches.length ? 'PLEX_SHOW_AMBIGUOUS' : 'PLEX_SHOW_MISSING',
+                  );
+                }
+                context.stage = 'PLEX_INVENTORY_READ';
                 for await (
                   const { type, page } of plex.trackedShowPages(
                     library,
@@ -326,6 +345,7 @@ export async function withMissingAudit<T>(
                     deadline,
                   )
                 ) {
+                  context.stage = 'AUDIT_INTERNAL';
                   if (type === 'episode') remaining -= page.length;
                   withTransaction((db) =>
                     stageTvPage(
@@ -337,10 +357,11 @@ export async function withMissingAudit<T>(
                       config.plexRoots.filter((r) => r.library_key === library),
                     )
                   );
+                  context.stage = 'PLEX_INVENTORY_READ';
                 }
                 series.push(target);
               }
-              await compareTv(
+              const incomplete = await compareTv(
                 syncId,
                 instance,
                 library,
@@ -354,14 +375,29 @@ export async function withMissingAudit<T>(
                 config.arrRoots.filter((r) => r.instance_id === instance.id),
                 series,
                 generations.get(instance.id)!,
+                context,
               );
-            } catch {
+              if (incomplete !== undefined) {
+                context.series = series.find((s) => s.id === incomplete) ?? { id: incomplete };
+                throw new TvAuditError('RELEASE_INCOMPLETE');
+              }
+            } catch (error) {
+              const { diagnostic, log } = tvDiagnostic(error, context, deadline, signal.aborted);
+              console.warn('[Missing Content] Series audit incomplete', {
+                syncId,
+                instanceId: instance.id,
+                library: numericPlexKey(library),
+                ...log,
+              });
               withTransaction((db) =>
                 execute(
                   db,
-                  "UPDATE missing_tv_scopes SET reason='Series identity, import history or inventory coverage incomplete. Earlier findings retained.' WHERE instance=? AND sync=?",
+                  'UPDATE missing_tv_scopes SET reason=? WHERE instance=? AND library=? AND sync=? AND fingerprint=? AND complete=0',
+                  JSON.stringify(diagnostic),
                   instance.id,
+                  library,
                   syncId,
+                  tvHash,
                 )
               );
             }

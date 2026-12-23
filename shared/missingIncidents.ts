@@ -53,6 +53,12 @@ export interface MovieIssue extends Base {
   movie: MovieFinding;
 }
 export type Issue = MovieIssue | QueueIssue;
+export interface SeriesDiagnostic {
+  subject: string;
+  message: string;
+  identifiers: string;
+  retained: boolean;
+}
 export interface Coverage {
   instanceId: number;
   label: string;
@@ -61,6 +67,7 @@ export interface Coverage {
   complete: boolean;
   checked: number | null;
   reason: string;
+  seriesDiagnostic?: SeriesDiagnostic;
 }
 export interface IssuePage {
   server: number | null;

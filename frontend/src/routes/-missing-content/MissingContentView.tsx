@@ -27,6 +27,7 @@ import { SyncDataNotice } from "../../components/SyncDataNotice.tsx";
 import { PageHeader } from "../../components/Workspace.tsx";
 
 import { issuePresentation } from "./issuePresentation.ts";
+import { CoverageMessage } from "./CoverageMessage.tsx";
 import { MovieMatchResolution } from "./MovieMatchResolution.tsx";
 import { FindingDetails, movieManagerHref, MoviePrimaryAction } from "./FindingDetails.tsx";
 import { QueueImportReview } from "./QueueImportReview.tsx";
@@ -242,7 +243,7 @@ export function MissingContentView(
           )}
           {syncing && <SyncDataNotice>Refreshing download and library checks.</SyncDataNotice>}
           {notices.length > 0 && (
-            <section className="missing-check-notice" aria-label="Incomplete checks">
+            <section className="missing-check-notice" aria-label="Check status">
               {notices.map((c) => {
                 const lib = c.kind === "catalog" ? c.libraryKey : undefined;
                 const key = scope(c.instanceId, lib), id = "coverage-" + key;
@@ -253,15 +254,7 @@ export function MissingContentView(
                 const progressLabel = success ? "Check complete" : state?.pending ? "Checking" : "";
                 return (
                   <div key={id} className="missing-incomplete-check">
-                    <AlertTriangle aria-hidden="true" />
-                    <div>
-                      <strong>
-                        {lib
-                          ? library(lib) + " library check incomplete"
-                          : c.label + " queue check incomplete"}
-                      </strong>
-                      <p>{lib ? c.label + " · " : ""}{c.reason}</p>
-                    </div>
+                    <CoverageMessage coverage={c} library={lib ? library(lib) : undefined} />
                     <button
                       type="button"
                       className="missing-check-action"

@@ -1,7 +1,9 @@
+import { SeriesRequestLimit, type TvAuditContext, TvAuditError } from './tvAuditError.ts';
+import { TV_AUDIT_LIMITS } from './tvAuditLimits.ts';
 import { createHash } from 'node:crypto';
 import { ArrClient } from '../../integrations/arr/client.ts';
 import { hasAllAccessibleParts } from '../../integrations/plex/fileBackedMedia.ts';
-import type { PlexRawMetadata } from '../../integrations/plex/index.ts';
+import { type PlexRawMetadata, trackedTvdbId } from '../../integrations/plex/index.ts';
 import { type SqliteClient, withTransaction } from '../../db/index.ts';
 import { trustedPath } from './model.ts';
 import { execute, type Root, rows } from './store.ts';
@@ -42,26 +44,35 @@ export function stageTvPage(
   page: PlexRawMetadata[] | undefined,
   roots: Root[] = [],
 ) {
-  if (!Array.isArray(page)) throw Error('Missing Plex page');
+  if (!Array.isArray(page)) throw new TvAuditError('PLEX_PAGE_INCOMPLETE');
   for (const item of page) {
+    const details = { ratingKey: item?.ratingKey, season: item?.parentIndex, episode: item?.index };
     if (
-      item.type !== type || !item.ratingKey ||
+      item?.type !== type || !item.ratingKey ||
       item.librarySectionID !== undefined && String(item.librarySectionID) !== library
-    ) throw Error('Invalid Plex identity');
-    const ids = new Set((item.Guid ?? []).flatMap((g) => {
-      const id = /^tvdb:\/\/(\d+)$/i.exec(g.id ?? '');
-      return id ? [Number(id[1])] : [];
-    }));
+    ) throw new TvAuditError('PLEX_ITEM_INVALID', details);
+    const tvdb = trackedTvdbId(item);
     // Unidentified entries could account for an apparently absent episode.
-    if (ids.size !== 1 || !positive([...ids][0])) throw Error('Plex TVDB identity unavailable');
+    if (!tvdb) throw new TvAuditError('PLEX_TVDB_MISSING', details);
     if (
       type === 'episode' &&
       (!item.grandparentRatingKey || !item.parentRatingKey || !Number.isInteger(item.parentIndex) ||
         !positive(item.index))
-    ) throw Error('Episode parent or numbering unavailable');
-    const fileBacked = item.Media?.some(hasAllAccessibleParts);
+    ) throw new TvAuditError('PLEX_EPISODE_INVALID', details);
+    const versions = item.Media ?? [];
+    if (
+      !Array.isArray(versions) ||
+      versions.some((media) =>
+        !media || typeof media !== 'object' || Array.isArray(media) ||
+        (media.Part != null && (!Array.isArray(media.Part) || media.Part.some((part) =>
+          !part || typeof part !== 'object' || Array.isArray(part) ||
+          (part.file != null && typeof part.file !== 'string')
+        )))
+      )
+    ) throw new TvAuditError('PLEX_MEDIA_INVALID', details);
+    const fileBacked = versions.some(hasAllAccessibleParts);
     if (type === 'episode' && roots.length) {
-      for (const media of item.Media ?? []) {
+      for (const media of versions) {
         for (const part of media.Part ?? []) {
           const path = trustedPath(part.file ?? null, roots);
           if (path) {
@@ -77,18 +88,19 @@ export function stageTvPage(
         }
       }
     }
-    execute(
+    const inserted = rows(
       db,
-      'INSERT INTO missing_tv_stage VALUES(?,?,?,?,?,?,?,?)',
+      'INSERT INTO missing_tv_stage VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(sync,library,rating) DO NOTHING RETURNING 1',
       sync,
       library,
       item.ratingKey,
       type === 'show' ? null : item.grandparentRatingKey!,
-      [...ids][0],
+      tvdb,
       item.parentIndex ?? null,
       item.index ?? null,
       Number(!!fileBacked),
     );
+    if (!inserted.length) throw new TvAuditError('PLEX_ITEM_REPEATED', details);
   }
 }
 function downloadIdentity(value: string) {
@@ -111,19 +123,21 @@ export async function compareTv(
   sync: number,
   m: Manager,
   library: string,
-  signal: AbortSignal,
+  deadline: AbortSignal,
   fetcher: typeof fetch,
   current: () => boolean,
   roots: Root[],
   targets: TrackedSeries[],
   generation: string,
+  context: TvAuditContext,
 ) {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(90000)]);
+  context.stage = 'AUDIT_INTERNAL';
+  context.series = undefined;
   const yieldNeeded = createSyncYield(15);
   let requests = 0;
   const bounded: typeof fetch = (input, init) => {
     deadline.throwIfAborted();
-    if (++requests > 202) throw Error('Series request budget exceeded');
+    if (++requests > TV_AUDIT_LIMITS.comparisonRequests) throw new SeriesRequestLimit();
     return fetcher(input, { ...init, redirect: 'error', signal: deadline });
   };
   const client = new ArrClient('sonarr', m.url, m.api_key, bounded);
@@ -135,16 +149,17 @@ export async function compareTv(
       library,
     ).length
   );
-  if (!valid) throw Error('Unconfirmed episode parents');
+  if (!valid) throw new TvAuditError('PLEX_EPISODE_UNRELATED');
   const seen = new Set<number>();
   const external = new Set<number>();
   const now = Math.floor(Date.now() / 1000);
   const changes = new Map<string, string>();
   for (const series of targets) {
+    context.series = series;
     if (
       !positive(series.id) || !positive(series.tvdbId) || typeof series.title !== 'string' ||
       seen.has(series.id) || external.has(series.tvdbId)
-    ) throw Error('Unconfirmed Sonarr identity');
+    ) throw new TvAuditError('SONARR_SERIES_IDENTITY');
     seen.add(series.id);
     external.add(series.tvdbId);
     const identity = series.tvdbId;
@@ -153,13 +168,14 @@ export async function compareTv(
     const packs = withTransaction((db) =>
       rows<Pack>(
         db,
-        `SELECT group_key,members,download,cleared_at FROM missing_queue_incidents WHERE instance_id=? AND series=? AND ${trackedPack} LIMIT 501`,
+        `SELECT group_key,members,download,cleared_at FROM missing_queue_incidents WHERE instance_id=? AND series=? AND ${trackedPack} LIMIT ?`,
         m.id,
         seriesId,
+        TV_AUDIT_LIMITS.releasesPerSeries + 1,
       )
     );
     if (!packs.length) continue;
-    if (packs.length > 500) throw Error('Release evidence exceeds budget');
+    if (packs.length > TV_AUDIT_LIMITS.releasesPerSeries) throw new TvAuditError('RELEASE_LIMIT');
     const shows = withTransaction((db) =>
       rows<{ rating: string }>(
         db,
@@ -169,8 +185,10 @@ export async function compareTv(
         identity,
       )
     );
-    if (shows.length !== 1) throw Error('Unconfirmed Plex show identity');
+    if (shows.length !== 1) throw new TvAuditError('PLEX_SHOW_IDENTITY');
+    context.stage = 'SONARR_SNAPSHOT_READ';
     const snapshot = await client.sonarrSeriesSnapshot(seriesId);
+    context.stage = 'AUDIT_INTERNAL';
     const files = new Map(snapshot.files.map((f) => [f.id, f]));
     const externalByOwner = new Map(snapshot.episodes.map((e) => [e.id, e.tvdbId]));
     const histories = new Map<number, Set<string>>();
@@ -178,9 +196,12 @@ export async function compareTv(
     const releaseIds = new Set(packs.map((p) => downloadIdentity(p.download)));
     const packEpisodes = new Set<number>(packs.flatMap((p) => JSON.parse(p.members) as number[]));
     if (packs.length) {
+      context.stage = 'SONARR_HISTORY_READ';
       const history = await client.downloadHistory(seriesId);
-      if (!Array.isArray(history) || history.length > 50000) {
-        throw Error('Unbounded release history');
+      context.stage = 'AUDIT_INTERNAL';
+      if (!Array.isArray(history)) throw new TvAuditError('SONARR_HISTORY_INVALID');
+      if (history.length > TV_AUDIT_LIMITS.historyPerSeries) {
+        throw new TvAuditError('SONARR_HISTORY_LIMIT');
       }
       for (const h of history) {
         if (h?.eventType === 'downloadFolderImported' && positive(h.episodeId)) {
@@ -194,7 +215,7 @@ export async function compareTv(
           continue;
         }
         if (h.seriesId !== undefined && h.seriesId !== seriesId) {
-          throw Error('Conflicting release history');
+          throw new TvAuditError('SONARR_HISTORY_CONFLICT', { episodeId: h.episodeId });
         }
         const fileIds = [h.data?.fileId, h.data?.FileId].filter((v) => v !== undefined);
         if (
@@ -216,6 +237,7 @@ export async function compareTv(
       withTransaction((db) => {
         for (const e of snapshot.episodes.slice(start, start + 200)) {
           if (!packEpisodes.has(e.id) && !histories.has(e.id)) continue;
+          const details = { episodeId: e.id, season: e.seasonNumber, episode: e.episodeNumber };
           const label = 'S' + String(e.seasonNumber).padStart(2, '0') + 'E' +
             String(e.episodeNumber).padStart(2, '0');
           const file = files.get(e.episodeFileId);
@@ -230,13 +252,17 @@ export async function compareTv(
               library,
               e.tvdbId,
             );
-            if (
-              matches.length > 1 ||
-              matches.some((x) =>
-                x.series !== identity || !x.file_backed || x.season !== e.seasonNumber ||
-                x.episode !== e.episodeNumber
-              )
-            ) throw Error('Conflicting Plex episode evidence');
+            if (matches.length > 1) throw new TvAuditError('PLEX_EPISODE_DUPLICATE', details);
+            const match = matches[0];
+            if (match) {
+              if (match.series !== identity) {
+                throw new TvAuditError('PLEX_EPISODE_UNRELATED', details);
+              }
+              if (!match.file_backed) throw new TvAuditError('PLEX_MEDIA_INCOMPLETE', details);
+              if (match.season !== e.seasonNumber || match.episode !== e.episodeNumber) {
+                throw new TvAuditError('PLEX_NUMBERING_CONFLICT', details);
+              }
+            }
             if (
               rows(
                 db,
@@ -249,12 +275,12 @@ export async function compareTv(
                 e.tvdbId,
               ).length
             ) {
-              throw Error('Conflicting Plex episode numbering');
+              throw new TvAuditError('PLEX_NUMBERING_CONFLICT', details);
             }
             available = matches.length === 1;
           }
           if (file) {
-            if (!e.tvdbId) throw Error('Unconfirmed external episode identity');
+            if (!e.tvdbId) throw new TvAuditError('SONARR_TVDB_MISSING', details);
             const path = roots.length ? trustedPath(file.path, roots) : null;
             let linkedPath = false;
             if (path) {
@@ -271,10 +297,10 @@ export async function compareTv(
                 pathMatches.some((p) =>
                   !file.episodeIds.some((owner) => externalByOwner.get(owner) === p.tvdb)
                 )
-              ) throw Error('Managed path has conflicting episode assignments');
+              ) throw new TvAuditError('FILE_OWNERSHIP_CONFLICT', details);
             }
             if (!available && linkedPath) {
-              throw Error('Managed file has an unconfirmed episode assignment');
+              throw new TvAuditError('FILE_OWNERSHIP_UNKNOWN', details);
             }
           }
           if (packEpisodes.has(e.id) || histories.has(e.id)) {
@@ -314,7 +340,7 @@ export async function compareTv(
         elsewhere: string[] = [];
       for (const id of expected) {
         const e = observed.get(id);
-        if (!e) throw Error('Pack ownership changed');
+        if (!e) throw new TvAuditError('RELEASE_CHANGED', { episodeId: id });
         const history = histories.get(id);
         if (history?.size === 1 && history.has(release) && e.managed) {
           linked.push(id);
@@ -372,8 +398,9 @@ export async function compareTv(
       }
     }
   }
+  context.series = undefined;
   deadline.throwIfAborted();
-  withTransaction((db) => {
+  return withTransaction((db) => {
     if (
       !current() ||
       !rows(
@@ -383,7 +410,7 @@ export async function compareTv(
         library,
         sync,
       ).length
-    ) throw Error('Superseded audit');
+    ) throw new TvAuditError('AUDIT_SUPERSEDED');
     for (const [key, evidence] of changes) {
       execute(
         db,
@@ -394,23 +421,24 @@ export async function compareTv(
         key,
       );
     }
-    const verifiedScope = !rows(
+    const [incomplete] = rows<{ series: number }>(
       db,
-      `SELECT 1 FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} AND
+      `SELECT series FROM missing_queue_incidents WHERE instance_id=? AND ${trackedPack} AND
       (json_extract(verification,'$.sync') IS NOT ? OR json_array_length(verification,'$.catalogMissing') IS NULL OR
        json_array_length(verification,'$.members') IS NOT json_array_length(members)) LIMIT 1`,
       m.id,
       sync,
-    ).length;
-    if (verifiedScope) {
-      execute(
-        db,
-        "UPDATE missing_tv_scopes SET complete=1,checked=?,reason='' WHERE instance=? AND library=? AND sync=?",
-        now,
-        m.id,
-        library,
-        sync,
-      );
-    }
+    );
+    // Individual releases can have valid progress even without full catalog coverage.
+    // Return after committing that progress, keeping the scope incomplete.
+    if (incomplete) return incomplete.series;
+    execute(
+      db,
+      "UPDATE missing_tv_scopes SET complete=1,checked=?,reason='' WHERE instance=? AND library=? AND sync=?",
+      now,
+      m.id,
+      library,
+      sync,
+    );
   });
 }

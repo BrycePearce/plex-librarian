@@ -7,6 +7,7 @@ import {
   normalizeArrUrl,
   RADARR_CATALOG_MAX_BYTES,
   RADARR_CATALOG_MAX_RECORDS,
+  SonarrValidationError,
 } from './client.ts';
 
 Deno.test('recent Sonarr translation hints are bounded import-only IDs, never evidence', async () => {
@@ -985,6 +986,53 @@ Deno.test('ArrClient rejects the wrong Arr application type', async () => {
   const mockFetch = (() => Promise.resolve(Response.json({ appName: 'Sonarr' }))) as typeof fetch;
   const client = new ArrClient('radarr', 'http://sonarr:8989', 'key', mockFetch);
   await assertRejects(() => client.testConnection(), ArrApiError, 'Expected Radarr');
+});
+
+Deno.test('Sonarr validation distinguishes series, episode, file and response failures', async () => {
+  const episode = {
+    id: 19,
+    seriesId: 7,
+    seasonNumber: 1,
+    episodeNumber: 2,
+    episodeFileId: 27,
+    monitored: true,
+  };
+  let episodes = [episode];
+  let files: unknown = [];
+  const client = new ArrClient('sonarr', 'http://sonarr', 'key', (input) => {
+    const path = new URL(String(input)).pathname;
+    return Promise.resolve(
+      path.endsWith('/episode')
+        ? Response.json(episodes)
+        : path.endsWith('/episodefile')
+        ? Response.json(files)
+        : path.endsWith('/series/7')
+        ? Response.json({ id: 8, title: 'Other', tvdbId: 70 })
+        : new Response('malformed private data'),
+    );
+  });
+  const failure = async (read: () => Promise<unknown>) => {
+    const error = await assertRejects(read, SonarrValidationError);
+    assertEquals(error instanceof ArrApiError, true);
+    assertEquals(error.message.includes('private'), false);
+    return [error.code, error.episodeId];
+  };
+  const read = () => client.sonarrSeriesSnapshot(7);
+  assertEquals(await failure(() => client.sonarrSeriesIdentity(7)), [
+    'SONARR_SERIES_IDENTITY',
+    undefined,
+  ]);
+  assertEquals(await failure(() => client.downloadHistory(7)), [
+    'SONARR_RESPONSE_INVALID',
+    undefined,
+  ]);
+  assertEquals(await failure(read), ['SONARR_FILE_MISSING', 19]);
+  files = [{ id: 27, path: '/private' }];
+  assertEquals(await failure(read), ['SONARR_FILE_INVALID', 19]);
+  episodes = [episode, episode];
+  assertEquals(await failure(read), ['SONARR_EPISODE_INVALID', 19]);
+  files = null;
+  assertEquals(await failure(read), ['SONARR_SNAPSHOT_INVALID', undefined]);
 });
 
 Deno.test('Sonarr series snapshot derives exact EpisodeFile ownership and rejects shared files', async () => {

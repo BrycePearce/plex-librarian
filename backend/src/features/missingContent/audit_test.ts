@@ -1,4 +1,10 @@
-import { assertEquals, assertRejects } from '@std/assert';
+import {
+  assertEquals,
+  assertMatch,
+  assertObjectMatch,
+  assertRejects,
+  assertStringIncludes,
+} from '@std/assert';
 import { resolve } from '@std/path';
 import type { PlexClient, PlexRawMetadata } from '../../integrations/plex/index.ts';
 import type { MissingContentResponse } from '../../../../shared/missingContent.ts';
@@ -669,6 +675,7 @@ function trackedPlex(
   episodes: () => PlexRawMetadata[],
   calls: string[],
   truncated = () => false,
+  episodeDetails?: () => PlexRawMetadata[],
 ) {
   return new FixturePlexClient('http://plex.invalid', 'token', 'client', (input) => {
     const url = new URL(String(input));
@@ -685,8 +692,9 @@ function trackedPlex(
     };
     assertEquals(url.searchParams.get('includeGuids'), '1');
     const leaves = url.pathname === '/library/metadata/b/allLeaves';
-    if (!leaves) assertEquals(url.pathname, '/library/metadata/b');
-    const page = leaves ? episodes() : [show];
+    const details = episodeDetails && url.pathname === '/library/metadata/101';
+    if (!leaves && !details) assertEquals(url.pathname, '/library/metadata/b');
+    const page = leaves ? episodes() : details ? episodeDetails() : [show];
     return Promise.resolve(
       Response.json({
         MediaContainer: {
@@ -702,7 +710,8 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
   reset();
   connectSonarr(true);
   const hash = 'a'.repeat(40);
-  let queued = true, indexed = 1, malformed = false;
+  let queued = true, indexed = 1, missingTvdb = false, failIdentity = false;
+  let recoverId = false;
   const series = { id: 7, tvdbId: 70, title: 'Batman' };
   const episodes = [1, 2, 3].map((i) => ({
     id: i,
@@ -725,6 +734,9 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
   const fetcher: typeof fetch = (input) => {
     const url = new URL(String(input));
     calls.push(url.pathname);
+    if (failIdentity && url.pathname.endsWith('/series/7')) {
+      throw new Error('https://sonarr.invalid/?apikey=private-key failed on /private/media.mkv');
+    }
     const records = queued ? [warning(1, hash, 'Batman.S03'), warning(2, hash, 'Batman.S03')] : [];
     const payload = url.pathname.endsWith('/queue')
       ? { records, totalRecords: records.length }
@@ -744,6 +756,8 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
   };
   const plexCalls: string[] = [];
   let truncated = false, foreign = false, differentTvdb = false, incompleteMedia = false;
+  let repeated = false;
+  let malformedFields: Record<string, unknown> = {};
   saveShow('b', 'Batman', 70);
   withTransaction((db) =>
     db.exec(
@@ -755,22 +769,36 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
     () =>
       episodes.slice(0, indexed).map((e) => ({
         type: 'episode',
-        ratingKey: 'e' + e.id,
+        ratingKey: repeated ? '123' : String(100 + e.id),
         title: 'Episode',
         index: e.id,
         parentIndex: 3,
         parentRatingKey: 's',
         grandparentRatingKey: foreign ? 'unrelated' : 'b',
-        Guid: [{ id: malformed ? 'imdb://tt55' : 'tvdb://' + (differentTvdb ? 56789 : e.tvdbId) }],
+        Guid: [{
+          id: missingTvdb ? 'imdb://tt55' : 'tvdb://' + (differentTvdb ? 56789 : e.tvdbId),
+        }],
         Media: [{
           Part: [
             { file: '/plex/' + e.id + '.mkv' },
             ...(incompleteMedia ? [{ file: '/plex/part2.mkv', accessible: false }] : []),
           ],
         }],
+        ...malformedFields,
       })),
     plexCalls,
     () => truncated,
+    () => [{
+      type: 'episode',
+      title: 'Episode',
+      ratingKey: '101',
+      librarySectionID: 'tv',
+      parentRatingKey: 's',
+      grandparentRatingKey: 'b',
+      parentIndex: 3,
+      index: 1,
+      Guid: recoverId ? [{ id: 'tvdb://1001' }] : [{ id: 'imdb://tt55' }],
+    }],
   );
   let sync = 1;
   const run = () =>
@@ -794,6 +822,47 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
       },
       fetcher,
     );
+  const verification = () =>
+    withTransaction((db) =>
+      rows(db, 'SELECT verification FROM missing_queue_incidents WHERE instance_id=3')
+    );
+  const expectIncomplete = async (code: string, explanation: RegExp, numbered = false) => {
+    const before = verification();
+    const warnings: unknown[][] = [];
+    const warn = console.warn;
+    try {
+      console.warn = (...args) => warnings.push(args);
+      await run();
+    } finally {
+      console.warn = warn;
+    }
+    assertEquals(verification(), before);
+    const coverage = (await issues('?instance=3')).coverage.find((c) => c.libraryKey === 'tv')!;
+    assertEquals(coverage.complete, false);
+    assertStringIncludes(coverage.reason, 'Sonarr Series ID: 7');
+    assertStringIncludes(coverage.reason, 'Earlier findings retained.');
+    assertMatch(coverage.reason, explanation);
+    if (numbered) assertStringIncludes(coverage.reason, 'S03E01');
+    assertEquals(warnings.length, 1);
+    assertEquals(warnings[0][0], '[Missing Content] Series audit incomplete');
+    assertObjectMatch(warnings[0][1] as Record<string, unknown>, {
+      code,
+      syncId: sync,
+      instanceId: 3,
+      seriesId: 7,
+      ...(numbered ? { season: 3, episode: 1 } : {}),
+    });
+    // Include Error messages and stacks, which JSON.stringify would silently drop.
+    const output = Deno.inspect([warnings, coverage], {
+      depth: Infinity,
+      strAbbreviateSize: Infinity,
+    });
+    for (
+      const sensitive of ['private-key', 'sonarr.invalid', '/private/', '/plex/', '/tv/', hash]
+    ) {
+      assertEquals(output.includes(sensitive), false);
+    }
+  };
   await run();
   assertEquals(plexCalls, ['/identity', '/library/metadata/b', '/library/metadata/b/allLeaves']);
   assertEquals(calls.map((path) => path.replace('/base/api/v3/', '')).sort(), [
@@ -808,39 +877,91 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
   assertEquals(page.rows.map((r) => r.type === 'queue' && r.availability), ['missing']);
   assertEquals(page.episodes, 1);
   differentTvdb = true;
-  await run();
+  await expectIncomplete('PLEX_NUMBERING_CONFLICT', /numbering|ordering/i, true);
   assertEquals((await issues('?instance=3')).total, 0);
   assertEquals((await issues('?instance=3&type=unverified')).total, 1);
   differentTvdb = false;
   incompleteMedia = true;
-  await run();
+  await expectIncomplete('PLEX_MEDIA_INCOMPLETE', /file|media/i, true);
   assertEquals((await issues('?instance=3')).total, 0);
   assertEquals((await issues('?instance=3&type=unverified')).total, 1);
   incompleteMedia = false;
+  malformedFields = { Guid: [null, { id: 'tvdb://1001' }] };
+  await expectIncomplete('PLEX_GUID_INVALID', /malformed external ID/i, true);
+  for (const Media of [{}, [null], [{ Part: [null] }]]) {
+    malformedFields = { Media };
+    await expectIncomplete('PLEX_MEDIA_INVALID', /malformed media/i, true);
+  }
+  malformedFields = {};
   queued = false;
   await run();
   const pack = (await issues('?type=queue')).rows[0];
   assertEquals(pack?.type === 'queue' && pack.progress?.available, ['S03E01']);
   assertEquals(pack?.type === 'queue' && pack.progress?.waiting, ['S03E02']);
-  malformed = true;
-  await run();
+  missingTvdb = true;
+  await expectIncomplete('PLEX_TVDB_MISSING', /TVDB episode ID/i, true);
   page = await issues('?type=queue');
+  assertEquals(
+    page.coverage.find((c) => c.libraryKey === 'tv')?.seriesDiagnostic,
+    {
+      subject: 'Batman · S03E01',
+      message:
+        'Plex did not provide a valid TVDB episode ID. Check the episode match and refresh metadata in Plex.',
+      identifiers: 'Sonarr Series ID: 7 · TVDB Series ID: 70 · Plex ID: 101',
+      retained: true,
+    },
+  );
   assertEquals(page.rows[0].stale, true);
   const outcome = async () =>
     (await (await router.request('/incidents/outcome?id=' + encodeURIComponent(page.rows[0].id)))
       .json()).message;
   assertEquals((await outcome()).includes('Warning cleared'), true);
-  malformed = false;
-  truncated = true;
+  withTransaction((db) =>
+    execute(db, "UPDATE missing_tv_scopes SET fingerprint='obsolete' WHERE instance=3")
+  );
+  assertEquals(
+    (await issues()).coverage.find((c) => c.libraryKey === 'tv')?.reason,
+    'Run a library sync for episode verification.',
+  );
+  recoverId = true;
   await run();
+  assertEquals(plexCalls.at(-1), '/library/metadata/101');
+  const recovered = (await issues('?type=queue')).coverage.find((c) => c.libraryKey === 'tv');
+  assertEquals([recovered?.complete, recovered?.reason, recovered?.seriesDiagnostic], [
+    true,
+    '',
+    undefined,
+  ]);
+  missingTvdb = false;
+  truncated = true;
+  await expectIncomplete('PLEX_PAGE_INCOMPLETE', /page|inventory/i);
   assertEquals((await issues('?type=queue')).rows[0].stale, true);
   truncated = false;
   foreign = true;
-  await run();
+  await expectIncomplete('PLEX_EPISODE_UNRELATED', /show|library/i);
   assertEquals((await issues('?type=queue')).rows[0].stale, true);
   foreign = false;
+  failIdentity = true;
+  await expectIncomplete('SONARR_IDENTITY_READ', /identity|read|retrieve/i);
+  assertEquals(
+    (await issues()).coverage.find((c) => c.libraryKey === 'tv')?.reason,
+    'Could not read the series identity from Sonarr.\nSonarr Series ID: 7\nEarlier findings retained.',
+  );
+  failIdentity = false;
+  episodes[0].episodeFileId = 999;
+  await expectIncomplete('SONARR_FILE_MISSING', /file.*Sonarr Episode ID: 1/is);
+  episodes[0].episodeFileId = files[0].id;
   indexed = 3;
+  repeated = true;
+  await expectIncomplete('PLEX_ITEM_REPEATED', /more than once.*Plex ID: 123/is);
+  repeated = false;
   await run();
+  assertEquals(
+    withTransaction((db) =>
+      rows(db, 'SELECT complete,reason FROM missing_tv_scopes WHERE instance=3')
+    ),
+    [{ complete: 1, reason: '' }],
+  );
   assertEquals((await outcome()).includes('2 episodes verified'), true);
   assertEquals((await issues('?instance=3')).total, 0);
   plexCalls.length = calls.length = 0;
@@ -851,7 +972,7 @@ Deno.test('mapped Sonarr pack preserves membership across external import, parti
 Deno.test('Selling Sunset retains an active import warning and hides a cleared episode gap', async () => {
   reset();
   connectSonarr(true);
-  let acquired = false, queued = true, plexOnly = false;
+  let acquired = false, queued = true, plexOnly = false, missingId = true;
   const source = 'fixture-nzb-77', other = 'different-release';
   const ids = Array.from({ length: 11 }, (_, i) => i + 1);
   const fetcher: typeof fetch = (input) => {
@@ -884,7 +1005,7 @@ Deno.test('Selling Sunset retains an active import warning and hides a cleared e
       : ids.map((id) => ({
         id,
         seriesId: 7,
-        tvdbId: 100 + id,
+        tvdbId: missingId && id === 11 ? undefined : 100 + id,
         seasonNumber: 9,
         episodeNumber: id,
         monitored: true,
@@ -914,6 +1035,13 @@ Deno.test('Selling Sunset retains an active import warning and hides a cleared e
       sink.tvComplete!('tv');
       return Promise.resolve();
     }, fetcher);
+  await run();
+  const partial = (await issues('?instance=3')).coverage.find((c) => c.libraryKey === 'tv')!;
+  assertEquals(partial.complete, false);
+  assertEquals(partial.seriesDiagnostic?.subject, 'Selling Sunset');
+  assertEquals(partial.seriesDiagnostic?.retained, false);
+  assertMatch(partial.reason, /tracked release.*Sonarr Series ID: 7/s);
+  missingId = false;
   await run();
   assertEquals((await issues('?type=queue')).total, 1);
   plexOnly = true;

@@ -405,9 +405,20 @@ function mapEpisodeMediaVersions(raw: PlexRawMetadata[]): PlexEpisodeMediaVersio
     });
 }
 
+export class PlexInventoryError extends Error {
+  constructor(
+    readonly code: 'PLEX_RESPONSE_EMPTY' | 'PLEX_RESPONSE_LIMIT' | 'PLEX_RESPONSE_INVALID',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 async function readPlexJson<T>(res: Response, maxBytes?: number): Promise<T> {
   if (maxBytes === undefined) return await res.json() as T;
-  if (!res.body) throw new Error('Plex inventory response has no body');
+  if (!res.body) {
+    throw new PlexInventoryError('PLEX_RESPONSE_EMPTY', 'Plex inventory response has no body');
+  }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let bytes = 0, text = '';
@@ -416,10 +427,25 @@ async function readPlexJson<T>(res: Response, maxBytes?: number): Promise<T> {
       const next = await reader.read();
       if (next.done) break;
       bytes += next.value.byteLength;
-      if (bytes > maxBytes) throw new Error('Plex inventory page exceeds response budget');
+      if (bytes > maxBytes) {
+        throw new PlexInventoryError(
+          'PLEX_RESPONSE_LIMIT',
+          'Plex inventory page exceeds response budget',
+        );
+      }
       text += decoder.decode(next.value, { stream: true });
     }
-    return JSON.parse(text + decoder.decode()) as T;
+    if (!bytes) {
+      throw new PlexInventoryError('PLEX_RESPONSE_EMPTY', 'Plex inventory response has no body');
+    }
+    try {
+      return JSON.parse(text + decoder.decode()) as T;
+    } catch {
+      throw new PlexInventoryError(
+        'PLEX_RESPONSE_INVALID',
+        'Plex inventory response is not valid JSON',
+      );
+    }
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -428,10 +454,68 @@ async function readPlexJson<T>(res: Response, maxBytes?: number): Promise<T> {
 
 export class PlexSyncReadTimeout extends Error {}
 
-class PlexReadError extends Error {
+export class PlexReadError extends Error {
   constructor(readonly status: number, path: string) {
     super(`Plex ${status}: ${path}`);
   }
+}
+
+export class PlexTrackedShowError extends Error {
+  readonly ratingKey?: string;
+  readonly season?: number;
+  readonly episode?: number;
+
+  constructor(
+    readonly code:
+      | 'PLEX_SHOW_IDENTITY'
+      | 'PLEX_EPISODE_BUDGET'
+      | 'PLEX_PAGE_INCOMPLETE'
+      | 'PLEX_GUID_INVALID'
+      | 'PLEX_TVDB_CONFLICT'
+      | 'PLEX_TVDB_MISSING'
+      | 'PLEX_EPISODE_DETAILS'
+      | 'PLEX_EPISODE_UNRELATED',
+    item?: PlexRawMetadata,
+  ) {
+    super(code);
+    // Keep provider strings, media paths, and raw records out of audit diagnostics.
+    if (typeof item?.ratingKey === 'string' && /^\d{1,19}$/.test(item.ratingKey)) {
+      this.ratingKey = item.ratingKey;
+    }
+    const { parentIndex, index } = item ?? {};
+    if (parentIndex !== undefined && Number.isSafeInteger(parentIndex) && parentIndex >= 0) {
+      this.season = parentIndex;
+    }
+    if (index !== undefined && Number.isSafeInteger(index) && index > 0) this.episode = index;
+  }
+}
+
+// Unlike the general catalog lookup, audit evidence must be unambiguous.
+// A legacy episode guid can embed the *show* ID followed by season/episode.
+// Only accept an explicit TVDB episode ID from the external Guid list.
+export function trackedTvdbId(item: PlexRawMetadata): number | undefined {
+  const guids = item.Guid ?? [];
+  if (!Array.isArray(guids)) throw new PlexTrackedShowError('PLEX_GUID_INVALID', item);
+  const ids = new Set<number>();
+  for (const guid of guids) {
+    if (typeof guid?.id !== 'string' || !guid.id.trim()) {
+      throw new PlexTrackedShowError('PLEX_GUID_INVALID', item);
+    }
+    if (!/^tvdb:/i.test(guid.id)) continue;
+    const id = Number(/^tvdb:\/\/(\d+)$/i.exec(guid.id)?.[1]);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new PlexTrackedShowError('PLEX_GUID_INVALID', item);
+    }
+    ids.add(id);
+  }
+  if (item.type === 'show' && typeof item.guid === 'string') {
+    const legacy = /^(?:com\.plexapp\.agents\.thetvdb|tvdb):\/\/(\d+)(?:\?.*)?$/i.exec(item.guid);
+    if (legacy && Number.isSafeInteger(Number(legacy[1])) && Number(legacy[1]) > 0) {
+      ids.add(Number(legacy[1]));
+    }
+  }
+  if (ids.size > 1) throw new PlexTrackedShowError('PLEX_TVDB_CONFLICT', item);
+  return ids.values().next().value;
 }
 
 export class PlexClient {
@@ -1330,14 +1414,16 @@ export class PlexClient {
       };
     };
     const root = '/library/metadata/' + encodeURIComponent(rating);
-    const opts = { signal, maxBytes: 8 * 1024 * 1024 };
-    const parent = (await this.get<Page>(root + '?includeGuids=1', undefined, opts)).MediaContainer;
-    const show = parent.Metadata?.[0];
+    const opts = { signal, maxBytes: 8 * 1024 * 1024, description: 'tracked show inventory' };
+    const parent = (await this.get<Page>(root + '?includeGuids=1', undefined, opts))
+      ?.MediaContainer;
+    const show = parent?.Metadata?.[0];
     if (
-      parent.size !== 1 || parent.Metadata?.length !== 1 || !show || show.type !== 'show' ||
+      parent?.size !== 1 || !Array.isArray(parent.Metadata) || parent.Metadata.length !== 1 ||
+      !show || show.type !== 'show' ||
       show.ratingKey !== rating || String(show.librarySectionID) !== library ||
-      !show.Guid?.some((g) => g.id === 'tvdb://' + tvdb)
-    ) throw Error('Unconfirmed Plex show identity');
+      trackedTvdbId(show) !== tvdb
+    ) throw new PlexTrackedShowError('PLEX_SHOW_IDENTITY');
     yield { type: 'show' as const, page: [show] };
     let total: number | undefined;
     for (let start = 0;; start += 200) {
@@ -1346,24 +1432,68 @@ export class PlexClient {
           '&X-Plex-Container-Size=200',
         undefined,
         opts,
-      )).MediaContainer;
-      const count = data.totalSize;
+      ))?.MediaContainer;
+      const count = data?.totalSize;
       if (
-        count === undefined || !Number.isSafeInteger(count) || count < 0 || count > budget ||
+        count === undefined || !Number.isSafeInteger(count) || count < 0 ||
         total !== undefined && total !== count ||
         data.offset !== undefined && data.offset !== start
-      ) throw Error('Incomplete Plex show page');
+      ) throw new PlexTrackedShowError('PLEX_PAGE_INCOMPLETE');
+      if (count > budget) throw new PlexTrackedShowError('PLEX_EPISODE_BUDGET');
       total = count;
       const page = data.Metadata ?? [];
       if (
         !Array.isArray(page) || page.length !== data.size ||
-        page.length !== Math.min(200, count - start) ||
-        page.some((e) =>
-          e.type !== 'episode' || e.grandparentRatingKey !== rating ||
+        page.length !== Math.min(200, count - start)
+      ) throw new PlexTrackedShowError('PLEX_PAGE_INCOMPLETE');
+      const missing = new Map<string, PlexRawMetadata>();
+      for (const e of page) {
+        if (
+          e?.type !== 'episode' || e.grandparentRatingKey !== rating ||
           e.librarySectionID !== undefined && String(e.librarySectionID) !== library
-        )
-      ) {
-        throw Error('Incomplete or unrelated Plex episode page');
+        ) throw new PlexTrackedShowError('PLEX_EPISODE_UNRELATED', e);
+        if (trackedTvdbId(e) === undefined) {
+          if (typeof e.ratingKey !== 'string' || !/^[1-9]\d{0,18}$/.test(e.ratingKey)) {
+            throw new PlexTrackedShowError('PLEX_TVDB_MISSING', e);
+          }
+          missing.set(e.ratingKey, e);
+        }
+      }
+      // A listing can omit external IDs. Fetch only missing records, at most one
+      // batch per page, under the same response cap and audit deadline.
+      if (missing.size) {
+        const details = (await this.get<Page>(
+          '/library/metadata/' + [...missing.keys()].join(',') + '?includeGuids=1',
+          undefined,
+          opts,
+        ))?.MediaContainer;
+        if (
+          !Array.isArray(details?.Metadata) || details.size !== details.Metadata.length ||
+          details.size > missing.size
+        ) {
+          throw new PlexTrackedShowError('PLEX_EPISODE_DETAILS');
+        }
+        for (const detail of details.Metadata) {
+          const listed = missing.get(detail?.ratingKey);
+          if (
+            !listed || detail.type !== 'episode' || String(detail.librarySectionID) !== library ||
+            detail.grandparentRatingKey !== rating ||
+            detail.parentRatingKey !== listed.parentRatingKey ||
+            detail.parentIndex !== listed.parentIndex || detail.index !== listed.index ||
+            (listed.guid && detail.guid && listed.guid !== detail.guid)
+          ) {
+            throw new PlexTrackedShowError('PLEX_EPISODE_DETAILS', listed);
+          }
+          if (trackedTvdbId(detail) === undefined) {
+            throw new PlexTrackedShowError('PLEX_TVDB_MISSING', listed);
+          }
+          // Keep the listing's original media, path and numbering evidence.
+          listed.Guid = detail.Guid;
+          missing.delete(detail.ratingKey);
+        }
+        if (missing.size) {
+          throw new PlexTrackedShowError('PLEX_EPISODE_DETAILS', missing.values().next().value);
+        }
       }
       yield { type: 'episode' as const, page };
       if (start + page.length === count) break;
